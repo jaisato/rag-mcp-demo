@@ -1,3 +1,6 @@
+# CPU-only torch: the "+cpu" local version only exists on the PyTorch index, so pip
+# cannot fall back to the multi-GB CUDA build from PyPI (a per-line --index-url is ignored).
+--extra-index-url https://download.pytorch.org/whl/cpu
 fastapi==0.116.1
 uvicorn[standard]==0.35.0
 pydantic==2.11.7
@@ -5,7 +8,7 @@ pydantic-settings==2.10.1
 qdrant-client==1.15.1
 sentence-transformers==5.1.0
 transformers==4.55.0
-torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+torch==2.8.0+cpu
 numpy==2.2.6
 prometheus-client==0.22.1
 opentelemetry-api==1.36.0
