@@ -1,0 +1,13 @@
+{
+  "name": "doc_search",
+  "description": "Busca fragmentos relevantes en el vector DB y devuelve top-k con citas trazables.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string"},
+      "k": {"type": "integer", "default": 5},
+      "source": {"type": "string"}
+    },
+    "required": ["query"]
+  }
+}

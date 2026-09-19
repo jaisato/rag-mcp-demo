@@ -1,0 +1,18 @@
+fastapi==0.116.1
+uvicorn[standard]==0.35.0
+pydantic==2.11.7
+pydantic-settings==2.10.1
+qdrant-client==1.15.1
+sentence-transformers==5.1.0
+transformers==4.55.0
+torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+numpy==2.2.6
+prometheus-client==0.22.1
+opentelemetry-api==1.36.0
+opentelemetry-sdk==1.36.0
+opentelemetry-exporter-otlp==1.36.0
+opentelemetry-instrumentation-fastapi==0.57b0
+opentelemetry-instrumentation-requests==0.57b0
+langfuse==2.60.9
+python-dotenv==1.1.1
+httpx==0.28.1

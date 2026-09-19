@@ -1,0 +1,45 @@
+import argparse, os, uuid
+from pathlib import Path
+from dotenv import load_dotenv
+from qdrant_client import QdrantClient
+from qdrant_client.http import models as qm
+from sentence_transformers import SentenceTransformer
+from utils import extract_text, chunk_text
+
+load_dotenv("/work/.env")
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--input", default="/work/data/raw")
+    p.add_argument("--collection", default=os.getenv("QDRANT_COLLECTION", "docs"))
+    p.add_argument("--chunk", type=int, default=900)
+    p.add_argument("--overlap", type=int, default=120)
+    p.add_argument("--ocr", action="store_true")
+    args = p.parse_args()
+
+    qdrant = QdrantClient(url=os.getenv("QDRANT_URL", "http://qdrant:6333"))
+    model_id = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    model = SentenceTransformer(model_id)
+    dim = model.get_sentence_embedding_dimension()
+
+    if not qdrant.collection_exists(args.collection):
+        qdrant.create_collection(args.collection, vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE))
+
+    paths = [x for x in Path(args.input).glob("**/*") if x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"}]
+    points = []
+    for path in paths:
+        for page, text in extract_text(path, ocr=args.ocr):
+            for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
+                emb = model.encode(chunk, normalize_embeddings=True).tolist()
+                cid = f"{path.name}:{page}:{n}"
+                points.append(qm.PointStruct(id=str(uuid.uuid5(uuid.NAMESPACE_URL, cid)), vector=emb, payload={
+                    "source": path.name, "page": page, "chunk_id": cid, "text": chunk
+                }))
+                if len(points) >= 64:
+                    qdrant.upsert(args.collection, points=points); points=[]
+    if points:
+        qdrant.upsert(args.collection, points=points)
+    print(f"Ingestados {len(paths)} ficheros en colección {args.collection}")
+
+if __name__ == "__main__":
+    main()

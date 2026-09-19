@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets / environment files (only the examples are versioned)
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+!*.env.example
+
+# Data: documents dropped in data/raw are ignored (users copy their own PDFs).
+# Only the small demo document used by the README walkthrough is versioned.
+data/**
+!data/**/
+!data/**/.gitkeep
+!data/raw/demo_rag_mcp.md
+
+# Local service state (bind mounts in docker-compose) and heavy artifacts
+.qdrant/
+.langfuse-db/
+qdrant_storage/
+chroma_db/
+outputs/
+storage/
+wandb/
+*.safetensors
+*.bin
+*.pt
+
+# Logs
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

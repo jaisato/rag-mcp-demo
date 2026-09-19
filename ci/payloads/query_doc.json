@@ -1,0 +1,4 @@
+{
+  "tool": "doc_search",
+  "input": {"query": "¿Qué funcionalidades incluye este proyecto RAG MCP?", "k": 4}
+}
