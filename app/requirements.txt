@@ -17,5 +17,5 @@ opentelemetry-exporter-otlp==1.36.0
 opentelemetry-instrumentation-fastapi==0.57b0
 opentelemetry-instrumentation-requests==0.57b0
 langfuse==2.60.9
-python-dotenv==1.1.1
+python-dotenv==1.2.2
 httpx==0.28.1
