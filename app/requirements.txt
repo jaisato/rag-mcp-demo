@@ -8,7 +8,7 @@ pydantic-settings==2.10.1
 qdrant-client==1.15.1
 sentence-transformers==5.7.0
 transformers==5.10.1
-torch==2.8.0+cpu
+torch==2.12.1+cpu
 numpy==2.2.6
 prometheus-client==0.22.1
 opentelemetry-api==1.36.0
