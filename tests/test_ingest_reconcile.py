@@ -104,10 +104,16 @@ def _items_then(source, n, *, at, action, text=""):
 
 
 def _only_active(c, source, n):
-    payloads = [p for p in _payloads(c) if p["source"] == source]
+    """La generación activa tiene `n` puntos; devuelve sus payloads."""
+    active = _active(c, source)
+    payloads = [p for p in _payloads(c) if p["source"] == source and p.get("gen") == active]
     assert len(payloads) == n
-    assert {p.get("gen") for p in payloads} == {_active(c, source)}
     return payloads
+
+
+def _garbage(c, source):
+    active = _active(c, source)
+    return [p for p in _payloads(c) if p["source"] == source and p.get("gen") != active]
 
 
 class _Proxy:
@@ -128,6 +134,8 @@ def test_concurrent_runs_last_commit_wins_inner_first():
 
     replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 10, at=6, action=run_b, text="A"), batch_size=4)
     assert {p["text"] for p in _only_active(c, "x/a.md", 10)} == {"A"}
+    # B no era la P0 de A: queda como resto invisible (hasta --reset).
+    assert {p["text"] for p in _garbage(c, "x/a.md")} == {"B"}
     assert _pending(c) == []
 
 
@@ -137,11 +145,55 @@ def test_concurrent_runs_last_commit_wins_outer_last():
 
     def run_a():
         assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 10, at=-1, action=None, text="A"), batch_size=4) == 10
-        # Los lotes ya escritos de B (pendiente) no se tocan en la limpieza de A.
+        # Los lotes ya escritos de B (en curso) no se tocan en la limpieza de A.
         assert sum(p.get("text") == "B" for p in _payloads(c)) == 4
 
     replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=run_a, text="B"), batch_size=4)
     assert {p["text"] for p in _only_active(c, "x/a.md", 7)} == {"B"}
+
+
+def test_cleanup_of_earlier_run_never_deletes_later_committed_generation():
+    # Intercalado del hallazgo: A confirma y empieza su limpieza; justo antes de su
+    # borrado, B confirma y limpia; después borra A. B debe seguir activa y entera.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    fired = []
+
+    def delete(collection_name, *a, **k):
+        if collection_name == "docs" and not fired:
+            fired.append(True)
+            assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=-1, action=None, text="B")) == 7
+        return c.delete(collection_name, *a, **k)
+
+    replace_source(_Proxy(c, delete=delete), "docs", "x/a.md", _items_then("x/a.md", 10, at=-1, action=None, text="A"))
+    assert fired
+    assert {p["text"] for p in _only_active(c, "x/a.md", 7)} == {"B"}
+
+
+def test_cleanup_order_reversed_keeps_last_commit():
+    # Orden inverso: B confirma y limpia antes de que A confirme; A (P0 anterior a B)
+    # confirma después y gana; B queda como resto invisible.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def run_b():
+        replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=-1, action=None, text="B"))
+
+    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 10, at=9, action=run_b, text="A"))
+    assert {p["text"] for p in _only_active(c, "x/a.md", 10)} == {"A"}
+    assert {p["text"] for p in _garbage(c, "x/a.md")} == {"B"}
+
+
+def test_superseded_unobserved_generation_stays_as_garbage():
+    # A lee P0=v0 y empieza; B (también con P0=v0) confirma entero; A confirma: B
+    # no fue observada por A, así que queda como resto (invisible).
+    c = _client_with([])
+    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 2, at=-1, action=None, text="v0"))
+
+    def run_b():
+        replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 3, at=-1, action=None, text="B"))
+
+    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 4, at=1, action=run_b, text="A"))
+    assert {p["text"] for p in _only_active(c, "x/a.md", 4)} == {"A"}
+    assert sorted(p["text"] for p in _garbage(c, "x/a.md")) == ["B"] * 3
 
 
 def test_failed_newer_run_leaves_committed_generation_active():
@@ -215,24 +267,35 @@ def test_commit_upsert_applied_but_raising_is_treated_as_committed():
     assert _pending(c) == []
 
 
-def test_commit_upsert_not_applied_rolls_back():
+def test_commit_upsert_not_applied_keeps_points_invisible_and_old_active():
     c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
     with pytest.raises(TimeoutError):
         replace_source(_Proxy(c, upsert=_pointer_upsert(c, apply=False)), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4)
+    # No se borran los puntos propios (una escritura retrasada podría aplicarse
+    # después) ni los antiguos; sin puntero, solo los antiguos son visibles.
     payloads = _payloads(c)
-    assert len(payloads) == 5 and all("gen" not in p for p in payloads)
-    assert _meta(c) == []
+    assert sum("gen" in p for p in payloads) == 7 and sum("gen" not in p for p in payloads) == 5
+    assert _active(c, "x/a.md") is None and _pending(c) == []
 
 
 def test_commit_state_unknown_keeps_points():
     c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    commit_attempted = []
+    failing_upsert = _pointer_upsert(c, apply=False)
+
+    def upsert(*a, **k):
+        points = k.get("points") or []
+        if points and points[0].payload.get("kind") == "active":
+            commit_attempted.append(True)
+        return failing_upsert(*a, **k)
 
     def retrieve(*a, **k):
-        raise ConnectionError("Qdrant no responde")
+        if commit_attempted:
+            raise ConnectionError("Qdrant no responde")
+        return c.retrieve(*a, **k)
 
-    proxy = _Proxy(c, upsert=_pointer_upsert(c, apply=False), retrieve=retrieve)
     with pytest.raises(TimeoutError):
-        replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 7), batch_size=4)
+        replace_source(_Proxy(c, upsert=upsert, retrieve=retrieve), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4)
     assert sum("gen" in p for p in _payloads(c)) == 7
     assert _active(c, "x/a.md") is None
 

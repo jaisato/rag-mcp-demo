@@ -15,16 +15,19 @@ Esquema de generaciones con puntero activo por fichero (`source`):
   después solo muestra, por fichero, los puntos de `active_gen` (o los puntos
   antiguos sin `gen` si el fichero aún no tiene puntero): nunca hay dos
   generaciones visibles a la vez.
-* Un fallo antes de confirmar borra los puntos y el marcador propios y relanza.
-  Si la confirmación da un error ambiguo, se relee el puntero para decidir.
-* Tras confirmar, limpieza de mejor esfuerzo: se retira el marcador propio y se
-  borran los puntos del fichero cuyo `gen` no es el activo ni está pendiente.
-  Un fallo se registra; la siguiente ingesta limpia lo que quede.
+* Un fallo antes de intentar confirmar borra los puntos y el marcador propios y
+  relanza. Si la confirmación da error, se relee el puntero; si no apunta a esta
+  generación, sus puntos se conservan como restos invisibles (una escritura
+  retrasada podría aplicarse después).
+* Tras una confirmación verificada, limpieza de mejor esfuerzo: se retira el
+  marcador propio y solo la generación que estaba activa al empezar (P0) y los
+  puntos sin `gen`; ver `_cleanup` para por qué es seguro. Un fallo se registra.
 """
 import logging
 import os
 import uuid
 from collections.abc import Iterable
+from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
@@ -70,22 +73,13 @@ def _gen(gen: str) -> qm.FieldCondition:
     return qm.FieldCondition(key="gen", match=qm.MatchValue(value=gen))
 
 
+def _no_gen() -> qm.IsEmptyCondition:
+    return qm.IsEmptyCondition(is_empty=qm.PayloadField(key="gen"))
+
+
 def _active_gen(qdrant: QdrantClient, meta: str, source: str) -> str | None:
     records = qdrant.retrieve(meta, ids=[active_pointer_id(source)], with_payload=True)
     return (records[0].payload or {}).get("active_gen") if records else None
-
-
-def _pending_gens(qdrant: QdrantClient, meta: str, source: str) -> set[str]:
-    must = [_src(source), qm.FieldCondition(key="kind", match=qm.MatchValue(value="pending"))]
-    gens: set[str] = set()
-    offset = None
-    while True:
-        records, offset = qdrant.scroll(
-            meta, scroll_filter=qm.Filter(must=must), limit=256, offset=offset, with_payload=["gen"]
-        )
-        gens.update(str((r.payload or {}).get("gen")) for r in records)
-        if offset is None:
-            return gens
 
 
 def _drop_pending(qdrant: QdrantClient, meta: str, source: str, gen: str) -> None:
@@ -111,22 +105,31 @@ def _commit_state(qdrant: QdrantClient, meta: str, source: str, gen: str) -> boo
         return None
 
 
-def _cleanup(qdrant: QdrantClient, collection: str, meta: str, source: str, gen: str) -> None:
-    """Retira el marcador propio y los puntos que no son del `gen` activo ni pendientes."""
+def _cleanup(qdrant: QdrantClient, collection: str, meta: str, source: str, gen: str, previous: str | None) -> None:
+    """Tras una confirmación verificada: retira el marcador propio y la generación `previous`.
+
+    `previous` (P0) es el `active_gen` que había ANTES de que esta ejecución
+    escribiera su marcador. Por qué borrar solo P0 es seguro sin relojes ni CAS:
+
+    * P0 ya estaba confirmada cuando empezó esta ejecución.
+    * Cada generación la confirma una única ejecución, una sola vez.
+    * Tras nuestra confirmación el puntero vale nuestro `gen` o el de una
+      confirmación posterior; nunca puede volver a P0.
+
+    Luego borrar P0 nunca retira la generación activa, ni la de otra ejecución en
+    curso (que aún no está confirmada, así que no puede ser P0). Los puntos sin
+    `gen` (anteriores al esquema) también son seguros de borrar: dejan de ser
+    visibles en cuanto existe un puntero. Generaciones sustituidas que esta
+    ejecución no llegó a observar, o las de ejecuciones que murieron, quedan como
+    restos invisibles hasta `--reset`.
+    """
     _drop_pending(qdrant, meta, source, gen)
-    active = _active_gen(qdrant, meta, source)
-    if active is None:
-        return
-    keep = sorted({active} | _pending_gens(qdrant, meta, source))
+    stale: list[Any] = [_no_gen()]
+    if previous and previous != gen:
+        stale.append(_gen(previous))
     qdrant.delete(
         collection,
-        points_selector=qm.FilterSelector(
-            filter=qm.Filter(
-                must=[_src(source)],
-                # Incluye puntos sin `gen` (antiguos): ya no son visibles al existir puntero.
-                must_not=[qm.FieldCondition(key="gen", match=qm.MatchAny(any=keep))],
-            )
-        ),
+        points_selector=qm.FilterSelector(filter=qm.Filter(must=[_src(source)], should=stale)),
     )
 
 
@@ -145,9 +148,12 @@ def replace_source(
     """
     gen = uuid.uuid4().hex
     meta: str | None = None
+    previous: str | None = None
     count = 0
     try:
         meta = _ensure_meta(qdrant, collection)
+        # P0: generación activa antes de empezar; la única que la limpieza borrará.
+        previous = _active_gen(qdrant, meta, source)
         # Marcador pendiente ANTES de cualquier punto: la búsqueda los excluye y la
         # limpieza de otras ejecuciones no los toca.
         qdrant.upsert(
@@ -190,19 +196,23 @@ def replace_source(
     except BaseException as exc:
         # El upsert pudo aplicarse aunque la respuesta fallara: se relee el puntero.
         state = _commit_state(qdrant, meta, source, gen)
-        if state is False:
-            _rollback(qdrant, collection, meta, source, gen)
-            raise
-        if state is None:
-            # Estado desconocido: se conservan los puntos (invisibles salvo que el
-            # puntero apunte a ellos); la próxima ingesta los retirará.
-            logger.warning("No se pudo confirmar ni verificar la generación %s de %s", gen, source, exc_info=True)
+        if state is not True:
+            # No confirmada (o no verificable). No se borran los puntos propios: una
+            # escritura retrasada del puntero podría aplicarse más tarde y dejaría el
+            # fichero apuntando a una generación vacía. Se quedan como restos
+            # invisibles (salvo que el puntero acabe apuntando a ellos) y tampoco se
+            # toca P0. Solo se retira el marcador pendiente (mejor esfuerzo).
+            logger.warning("No se pudo confirmar la generación %s de %s", gen, source, exc_info=True)
+            try:
+                _drop_pending(qdrant, meta, source, gen)
+            except Exception:
+                logger.warning("No se pudo retirar el marcador de %s/%s", source, gen, exc_info=True)
             raise
         logger.warning("El puntero de %s se actualizó pese al error; se da por confirmado", source)
         if not isinstance(exc, Exception):
             raise  # KeyboardInterrupt/SystemExit: confirmada, pero se propaga siempre
     try:
-        _cleanup(qdrant, collection, meta, source, gen)
+        _cleanup(qdrant, collection, meta, source, gen, previous)
     except Exception:
         logger.warning("Generación %s de %s confirmada; la limpieza falló y se completará después", gen, source, exc_info=True)
     return count

@@ -33,8 +33,8 @@ def reranker() -> CrossEncoder | None:
 def qdrant() -> QdrantClient:
     return QdrantClient(url=settings.qdrant_url)
 
-#: Máximo de resultados que una búsqueda examina al descartar generaciones sin confirmar.
-MAX_SCANNED_HITS = 2000
+#: Intentos de búsqueda si un puntero activo cambia mientras se consulta.
+MAX_SEARCH_ATTEMPTS = 3
 #: Máximo de ingestas en curso que se excluyen en la propia consulta vectorial.
 MAX_PENDING_GENERATIONS = 1000
 #: Máximo de punteros activos con los que se construye el filtro de visibilidad en
@@ -87,23 +87,20 @@ def _src(source: str) -> qm.FieldCondition:
     return qm.FieldCondition(key="source", match=qm.MatchValue(value=source))
 
 
-def _visibility_filter(client: Any, source: str | None) -> qm.Filter | None:
-    """Regla de visibilidad dentro de la consulta vectorial, o None si no se puede.
+_TOO_MANY = object()
 
-    Visible: puntos del `active_gen` de su fichero, o puntos sin `gen` de ficheros
-    sin puntero. Así las generaciones inactivas (p. ej. restos de una limpieza que
-    falló) nunca ocupan resultados de la consulta.
+
+def _read_pointers(client: Any, source: str | None) -> Any:
+    """Instantánea de punteros: None sin colección de metadatos, `_TOO_MANY` si son
+    demasiados para el filtro, o `{source: active_gen}` (del `source` pedido o de todos).
     """
     if not hasattr(client, "collection_exists"):
-        return None
+        return _TOO_MANY
     meta = f"{settings.qdrant_collection}_sources"
     if not client.collection_exists(meta):
-        rule = qm.Filter(must=[_no_gen()])
-        return qm.Filter(must=[_src(source), rule]) if source else rule
+        return None
     if source:
-        active = _active_generations(client, {source}).get(source)
-        gen_rule = qm.FieldCondition(key="gen", match=qm.MatchValue(value=active)) if active else _no_gen()
-        return qm.Filter(must=[_src(source), gen_rule])
+        return _active_generations(client, {source})
     records, _ = client.scroll(
         meta,
         scroll_filter=qm.Filter(must=[qm.FieldCondition(key="kind", match=qm.MatchValue(value="active"))]),
@@ -111,8 +108,24 @@ def _visibility_filter(client: Any, source: str | None) -> qm.Filter | None:
         with_payload=["source", "active_gen"],
     )
     if len(records) > MAX_POINTERS_IN_FILTER:
+        return _TOO_MANY
+    return {r.payload["source"]: r.payload.get("active_gen") for r in records if r.payload and r.payload.get("source")}
+
+
+def _visibility_filter(pointers: Any, source: str | None) -> qm.Filter | None:
+    """Regla de visibilidad dentro de la consulta vectorial (None si hay demasiados punteros).
+
+    Visible: puntos del `active_gen` de su fichero, o puntos sin `gen` de ficheros
+    sin puntero. Así las generaciones inactivas (p. ej. restos de una limpieza que
+    falló) nunca ocupan resultados de la consulta.
+    """
+    if pointers is _TOO_MANY:
         return None
-    pointers = {r.payload["source"]: r.payload.get("active_gen") for r in records if r.payload and r.payload.get("source")}
+    pointers = pointers or {}
+    if source:
+        active = pointers.get(source)
+        gen_rule = qm.FieldCondition(key="gen", match=qm.MatchValue(value=active)) if active else _no_gen()
+        return qm.Filter(must=[_src(source), gen_rule])
     should: list[Any] = [
         qm.Filter(must=[_src(src), qm.FieldCondition(key="gen", match=qm.MatchValue(value=gen))])
         for src, gen in pointers.items()
@@ -128,35 +141,29 @@ def _visibility_filter(client: Any, source: str | None) -> qm.Filter | None:
     return qm.Filter(should=should)
 
 
-def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, Any]:
-    vector = embedder().encode(query, normalize_embeddings=True).tolist()
-    must = []
-    if source:
-        must.append(qm.FieldCondition(key="source", match=qm.MatchValue(value=source)))
-    client = qdrant()
-    limit = max(k * 3, k)
-    page_size = max(limit * 4, 50)
-    query_filter = _visibility_filter(client, source)
-    exact = query_filter is not None
+def _scan(
+    client: Any, vector: list[float], source: str | None, pointers: Any, limit: int
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Consulta paginada con post-filtro; devuelve los resultados y los punteros usados."""
+    query_filter = _visibility_filter(pointers, source)
     if query_filter is None:
         # Demasiados punteros para el filtro: se excluyen en la consulta al menos
         # las generaciones en curso y el resto se filtra después (post-filtro).
+        must = [_src(source)] if source else []
         pending = _pending_generations(client)
         must_not = [qm.FieldCondition(key="gen", match=qm.MatchAny(any=sorted(pending)))] if pending else None
         query_filter = qm.Filter(must=must or None, must_not=must_not) if (must or must_not) else None
+    page_size = max(limit * 4, 50)
     active: dict[str, str] = {}
     checked: set[str | None] = set()
-    items = []
+    items: list[dict[str, Any]] = []
     offset = 0
-    # Pagina filtrando sobre la marcha (defensa en profundidad). Con el filtro de
-    # visibilidad exacto casi nunca hace falta más de una página; en el modo de
-    # respaldo el tope MAX_SCANNED_HITS solo corta si ya hay algún resultado: sin
-    # ninguno se sigue hasta agotar la colección.
-    while len(items) < limit and (offset < MAX_SCANNED_HITS or (not items and not exact)):
-        size = page_size
+    # Pagina filtrando sobre la marcha (defensa en profundidad) hasta reunir `limit`
+    # resultados visibles o agotar los resultados; sin tope de resultados examinados.
+    while len(items) < limit:
         options = {
             "collection_name": settings.qdrant_collection,
-            "limit": size,
+            "limit": page_size,
             "offset": offset,
             "query_filter": query_filter,
             "with_payload": True,
@@ -186,9 +193,29 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
             })
             if len(items) >= limit:
                 break
-        if len(hits) < size:
+        if len(hits) < page_size:
             break
-        offset += size
+        offset += page_size
+    return items, active
+
+
+def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, Any]:
+    vector = embedder().encode(query, normalize_embeddings=True).tolist()
+    client = qdrant()
+    limit = max(k * 3, k)
+    items: list[dict[str, Any]] = []
+    # Un puntero puede cambiar entre construir el filtro y consultar: si al terminar
+    # los punteros implicados ya no coinciden, se reintenta (acotado); tras el último
+    # intento se devuelven los resultados de ese intento (mejor esfuerzo).
+    for _attempt in range(MAX_SEARCH_ATTEMPTS):
+        pointers = _read_pointers(client, source)
+        items, seen = _scan(client, vector, source, pointers, limit)
+        if pointers is _TOO_MANY:
+            stable = _active_generations(client, set(seen)) == seen
+        else:
+            stable = _read_pointers(client, source) == pointers
+        if stable:
+            break
     ce = reranker()
     if ce and len(items) > 1:
         scores = ce.predict([(query, it["text"]) for it in items])

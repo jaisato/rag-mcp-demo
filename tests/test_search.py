@@ -106,14 +106,19 @@ def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
         def __getattr__(self, name):
             return getattr(client, name)
 
+        committing = False
+
         def upsert(self, collection_name, *a, **k):
             points = k.get("points") or []
             if collection_name == meta and points and points[0].payload.get("kind") == "active":
+                self.committing = True
                 raise TimeoutError("respuesta perdida")
             return client.upsert(collection_name, *a, **k)
 
         def retrieve(self, *a, **k):
-            raise ConnectionError("no se puede releer")
+            if self.committing:
+                raise ConnectionError("no se puede releer")
+            return client.retrieve(*a, **k)
 
     with pytest.raises(TimeoutError):
         reconcile.replace_source(Flaky(), "docs", "a", _ingest_items("a", ["v2"]))
@@ -192,3 +197,62 @@ def test_fallback_scan_continues_past_cap_until_first_hit(monkeypatch):
     _inactive_leftovers_env(monkeypatch)
     monkeypatch.setattr(mcp_tools, "MAX_POINTERS_IN_FILTER", 0)  # fuerza el modo de respaldo
     assert _texts() == ["activo", "antiguo-b"]
+
+
+def test_fallback_scan_collects_k_hits_past_many_inactive_leftovers(monkeypatch):
+    from qdrant_client.http import models as qm
+
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    meta = reconcile._ensure_meta(client, "docs")
+    client.upsert(meta, points=[qm.PointStruct(
+        id=reconcile.active_pointer_id("a"), vector=[1.0], payload={"kind": "active", "source": "a", "active_gen": "g2"}
+    )])
+    # 1 visible muy cercano, luego 2500 restos inactivos, luego 4 visibles lejanos.
+    client.upsert("docs", points=[qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "cerca", "source": "a", "gen": "g2"})])
+    for start in range(0, 2500, 500):
+        client.upsert("docs", points=[
+            qm.PointStruct(id=10 + i, vector=[0.95, 0.31], payload={"text": f"inactivo-{i}", "source": "a", "gen": "g1"})
+            for i in range(start, start + 500)
+        ])
+    client.upsert("docs", points=[
+        qm.PointStruct(id=9000 + i, vector=[0.3, 0.95], payload={"text": f"lejos-{i}", "source": "a", "gen": "g2"})
+        for i in range(4)
+    ])
+    monkeypatch.setattr(mcp_tools, "MAX_POINTERS_IN_FILTER", 0)  # modo de respaldo
+    assert _texts() == ["cerca", "lejos-0", "lejos-1", "lejos-2", "lejos-3"]
+
+
+def test_search_retries_when_pointer_changes_mid_query(monkeypatch):
+    from qdrant_client.http import models as qm
+
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    meta = reconcile._ensure_meta(client, "docs")
+
+    def set_pointer(gen):
+        client.upsert(meta, points=[qm.PointStruct(
+            id=reconcile.active_pointer_id("a"), vector=[1.0], payload={"kind": "active", "source": "a", "active_gen": gen}
+        )])
+
+    set_pointer("g1")
+    client.upsert("docs", points=[
+        qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "v1", "source": "a", "gen": "g1"}),
+        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "v2", "source": "a", "gen": "g2"}),
+    ])
+    calls = []
+
+    class Switching:
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        def query_points(self, *a, **k):
+            if not calls:
+                set_pointer("g2")  # otra ingesta confirma mientras se consulta
+            calls.append(1)
+            return client.query_points(*a, **k)
+
+    monkeypatch.setattr(mcp_tools, "qdrant", lambda: Switching())
+    assert _texts() == ["v2"]
+    assert _texts(source="a") == ["v2"]
+    assert len(calls) >= 2
