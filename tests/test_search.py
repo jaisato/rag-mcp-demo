@@ -151,3 +151,44 @@ def test_pending_generation_excluded_in_vector_query(monkeypatch):
         ])
     client.upsert("docs", points=[qm.PointStruct(id=9999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])
     assert _texts() == ["visible"]
+
+
+def _inactive_leftovers_env(monkeypatch):
+    """Fichero "a" con puntero a g2 y 3000 restos más cercanos de g1 (limpieza fallida)."""
+    from qdrant_client.http import models as qm
+
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    meta = reconcile._ensure_meta(client, "docs")
+    client.upsert(meta, points=[qm.PointStruct(
+        id=reconcile.active_pointer_id("a"), vector=[1.0], payload={"kind": "active", "source": "a", "active_gen": "g2"}
+    )])
+    for start in range(0, 3000, 500):
+        client.upsert("docs", points=[
+            qm.PointStruct(id=i + 1, vector=[1.0, 0.0], payload={"text": f"inactivo-{i}", "source": "a", "gen": "g1"})
+            for i in range(start, start + 500)
+        ])
+    client.upsert("docs", points=[
+        qm.PointStruct(id=9001, vector=[0.6, 0.8], payload={"text": "activo", "source": "a", "gen": "g2"}),
+        qm.PointStruct(id=9002, vector=[0.5, 0.86], payload={"text": "antiguo-a", "source": "a"}),
+        qm.PointStruct(id=9003, vector=[0.5, 0.86], payload={"text": "antiguo-b", "source": "b"}),
+    ])
+    return client
+
+
+def test_inactive_leftovers_do_not_hide_active_hits(monkeypatch):
+    _inactive_leftovers_env(monkeypatch)
+    # Puntero en "a": oculta su punto antiguo; "b" sin puntero: su antiguo es visible.
+    assert _texts() == ["activo", "antiguo-b"]
+
+
+def test_inactive_leftovers_do_not_hide_active_hits_with_source(monkeypatch):
+    _inactive_leftovers_env(monkeypatch)
+    assert _texts(source="a") == ["activo"]
+    assert _texts(source="b") == ["antiguo-b"]
+
+
+def test_fallback_scan_continues_past_cap_until_first_hit(monkeypatch):
+    _inactive_leftovers_env(monkeypatch)
+    monkeypatch.setattr(mcp_tools, "MAX_POINTERS_IN_FILTER", 0)  # fuerza el modo de respaldo
+    assert _texts() == ["activo", "antiguo-b"]

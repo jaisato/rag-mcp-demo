@@ -73,6 +73,12 @@ Alternativa sin ambigüedad: recrear el índice desde cero.
 make reset-index      # = ingest.py ... --reset
 ```
 
+Limitación conocida: si una ingesta muere a mitad (proceso matado, contenedor
+caído), sus puntos y su marcador de "pendiente" se quedan en Qdrant. Nunca son
+visibles en las búsquedas, pero sin relojes no se puede distinguir una ingesta
+muerta de una que sigue en curso, así que la limpieza automática no los borra.
+Ocupan espacio hasta que se recrea el índice con `make reset-index`.
+
 OCR para PDFs escaneados:
 
 ```bash
