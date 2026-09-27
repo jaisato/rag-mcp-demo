@@ -5,6 +5,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from sentence_transformers import SentenceTransformer
 from utils import extract_text, chunk_text
+from reconcile import purge_file, purge_legacy
 
 load_dotenv("/work/.env")
 
@@ -29,13 +30,17 @@ def main():
 
     root = Path(args.input)
     paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})
+    # Los puntos ya no se identifican por path.name: elimina los que dejó el
+    # esquema antiguo para ficheros en subcarpetas, o quedarían duplicados.
+    purge_legacy(qdrant, args.collection, [x.relative_to(root).as_posix() for x in paths])
     points = []
     for path in paths:
+        # Relative path, not path.name: two files with the same name in
+        # different subfolders produced identical point ids and silently
+        # overwrote each other in Qdrant.
+        source = path.relative_to(root).as_posix()
+        purge_file(qdrant, args.collection, source)
         for page, text in extract_text(path, ocr=args.ocr):
-            # Relative path, not path.name: two files with the same name in
-            # different subfolders produced identical point ids and silently
-            # overwrote each other in Qdrant.
-            source = path.relative_to(root).as_posix()
             for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
                 emb = model.encode(chunk, normalize_embeddings=True).tolist()
                 cid = f"{source}:{page}:{n}"
