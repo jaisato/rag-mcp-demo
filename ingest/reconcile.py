@@ -11,12 +11,14 @@ Esquema de generaciones:
   generación sin publicar nunca es visible.
 * Registro durable por (source, gen) en la colección `<colección>_sources`
   (independiente de los puntos: existe aunque el fichero no genere fragmentos).
-* Publicación: registro `complete: true`; si ya hay una generación completa
-  posterior, esta se retira; si no, sus puntos pasan a `complete: true` y se
-  borran las generaciones anteriores (puntos y registros) y los puntos antiguos
-  sin `gen_ts`.
-* Cualquier fallo (escritura o publicación) borra los puntos y el registro de la
-  propia generación y relanza el error; la generación anterior queda intacta.
+* Publicación: primero los puntos pasan a `complete: true` y después el registro
+  pasa a `complete: true`; ese registro es el punto de confirmación.
+* Cualquier fallo antes de confirmar borra los puntos y el registro de la propia
+  generación y relanza el error; la generación anterior queda intacta.
+* Tras confirmar nunca se deshace: si ya hay una generación completa posterior,
+  esta se retira; si no, borra las generaciones anteriores (puntos y registros) y
+  los puntos antiguos sin `gen_ts`. Ambos pasos son de mejor esfuerzo: un fallo se
+  registra y lo que quede lo limpia la siguiente ingesta.
 """
 import logging
 import time
@@ -173,21 +175,35 @@ def replace_source(
                 batch = []
         if batch:
             qdrant.upsert(collection, points=batch)
-        # Publicación (también dentro del protocolo de fallo).
-        _write_record(qdrant, meta, source, gen, gen_ts, complete=True)
-        if _newer_complete_exists(qdrant, meta, source, gen_ts, gen):
-            logger.info("Generación %s de %s sustituida por una generación completa posterior; se retira", gen, source)
-            _rollback(qdrant, collection, meta, source, gen)
-            return 0
+        # Publicación: primero los puntos (complete=true) y después el registro,
+        # que es el punto de confirmación; las demás ejecuciones solo tratan como
+        # completa una generación cuyo registro dice complete=true.
         qdrant.set_payload(
             collection,
             payload={"complete": True},
             points=qm.FilterSelector(filter=qm.Filter(must=[_src(source), _gen(gen)])),
         )
-        _delete_older(qdrant, collection, meta, source, gen_ts, gen)
+        _write_record(qdrant, meta, source, gen, gen_ts, complete=True)
     except BaseException:
+        # Antes de confirmar: se deshace la propia generación y se relanza.
         _rollback(qdrant, collection, meta, source, gen)
         raise
+    # Tras la confirmación nunca se deshace: retirarse (si hay una generación
+    # completa posterior) y borrar las anteriores es de mejor esfuerzo. Lo que
+    # quede lo limpiará `_delete_older` en la siguiente ejecución.
+    try:
+        if _newer_complete_exists(qdrant, meta, source, gen_ts, gen):
+            logger.info("Generación %s de %s sustituida por una generación completa posterior; se retira", gen, source)
+            _rollback(qdrant, collection, meta, source, gen)
+            return 0
+        _delete_older(qdrant, collection, meta, source, gen_ts, gen)
+    except Exception:
+        logger.warning(
+            "Generación %s de %s publicada, pero la limpieza posterior falló; se completará en la próxima ingesta",
+            gen,
+            source,
+            exc_info=True,
+        )
     return count
 
 

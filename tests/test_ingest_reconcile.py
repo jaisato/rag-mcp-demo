@@ -205,3 +205,42 @@ def test_unpublished_points_are_marked_incomplete_during_ingest():
     replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=observe), batch_size=4, gen_ts=1)
     assert seen and set(seen) == {False}
     assert {p.get("complete") for p in _payloads(c)} == {True}
+
+
+class _Proxy:
+    def __init__(self, inner, **overrides):
+        self._inner = inner
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        return self._overrides.get(name) or getattr(self._inner, name)
+
+
+def test_newer_run_failing_in_set_payload_does_not_make_older_withdraw():
+    # B (ts=2) falla al publicar sus puntos; justo antes, A (ts=1) termina entero.
+    # Como B no llegó a confirmar su registro, A no se retira.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def set_payload_then_fail(*a, **k):
+        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
+        raise RuntimeError("set_payload falla")
+
+    with pytest.raises(RuntimeError):
+        replace_source(_Proxy(c, set_payload=set_payload_then_fail), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=2)
+    _only_generation(c, 1, 10)
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
+
+
+def test_cleanup_failure_after_commit_keeps_published_generation():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    meta = meta_collection("docs")
+
+    def delete(collection_name, *a, **k):
+        if collection_name == meta:
+            raise RuntimeError("fallo borrando registros")
+        return c.delete(collection_name, *a, **k)
+
+    assert replace_source(_Proxy(c, delete=delete), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1) == 7
+    _only_generation(c, 1, 7)
+    assert {p["complete"] for p in _payloads(c)} == {True}
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
