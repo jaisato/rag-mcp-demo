@@ -204,7 +204,7 @@ def replace_source(
         raise
     try:
         _write_record(qdrant, meta, source, gen, gen_ts, complete=True)
-    except BaseException:
+    except BaseException as exc:
         # El upsert pudo aplicarse aunque la respuesta fallara: se relee el registro.
         state = _commit_state(qdrant, meta, source, gen)
         if state is False:
@@ -221,6 +221,10 @@ def replace_source(
             )
             raise
         logger.warning("El registro de %s/%s se aplicó pese al error; se da por confirmado", source, gen)
+        if not isinstance(exc, Exception):
+            # KeyboardInterrupt/SystemExit: la generación queda confirmada, pero la
+            # interrupción se propaga siempre (sin limpieza; la hará la próxima ingesta).
+            raise
     # Tras la confirmación nunca se deshace: retirarse (si hay una generación
     # completa posterior) y borrar las anteriores es de mejor esfuerzo. Lo que
     # quede lo limpiará `_delete_older` en la siguiente ejecución.

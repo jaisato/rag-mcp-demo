@@ -310,3 +310,20 @@ def test_meta_collection_creation_race_is_tolerated():
     proxy = _Proxy(c, collection_exists=collection_exists, create_collection=create_collection)
     assert replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 3), batch_size=4, gen_ts=1) == 3
     _only_generation(c, 1, 3)
+
+
+def test_keyboard_interrupt_during_applied_commit_keeps_generation_and_propagates():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    meta = meta_collection("docs")
+
+    def upsert(collection_name, *a, **k):
+        points = k.get("points") or []
+        if collection_name == meta and points and points[0].payload.get("complete") is True:
+            c.upsert(collection_name, *a, **k)
+            raise KeyboardInterrupt
+        return c.upsert(collection_name, *a, **k)
+
+    with pytest.raises(KeyboardInterrupt):
+        replace_source(_Proxy(c, upsert=upsert), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1)
+    assert sum(p.get("gen_ts") == 1 and p.get("complete") is True for p in _payloads(c)) == 7
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
