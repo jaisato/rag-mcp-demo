@@ -107,3 +107,16 @@ def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
         reconcile.replace_source(Flaky(), "docs", "a", _ingest_items("a", ["v2"]), gen_ts=2)
     # Los puntos de v2 se conservan pero no aparecen: sin duplicados en la búsqueda.
     assert _texts() == ["v1"]
+
+
+def test_committed_hits_found_behind_many_uncommitted_neighbors(monkeypatch):
+    from qdrant_client.http import models as qm
+
+    client = _search_env(monkeypatch)
+    # 300 puntos sin confirmar más cercanos a la consulta que el único visible.
+    client.upsert("docs", points=[
+        qm.PointStruct(id=i, vector=[1.0, 0.0], payload={"text": f"sin-confirmar-{i}", "source": "a", "gen": "x", "gen_ts": 1})
+        for i in range(1, 301)
+    ])
+    client.upsert("docs", points=[qm.PointStruct(id=999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])
+    assert _texts() == ["visible"]

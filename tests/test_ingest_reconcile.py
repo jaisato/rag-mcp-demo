@@ -298,3 +298,17 @@ def test_keyboard_interrupt_during_applied_commit_keeps_generation_and_propagate
         replace_source(_Proxy(c, upsert=upsert), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1)
     assert sum(p.get("gen_ts") == 1 for p in _payloads(c)) == 7
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
+
+
+def test_purge_legacy_never_deletes_new_scheme_points():
+    # a.md de primer nivel ingerido con el esquema nuevo; después la raíz solo tiene x/a.md.
+    c = _client_with([])
+    replace_source(c, "docs", "a.md", _items("a.md", 3), gen_ts=1)
+    purge_legacy(c, "docs", ["x/a.md"])
+    assert sum(p["source"] == "a.md" for p in _payloads(c)) == 3
+
+
+def test_purge_legacy_still_removes_pre_scheme_points():
+    c = _client_with([("a.md", "a.md:1:0")])
+    purge_legacy(c, "docs", ["x/a.md"])
+    assert _payloads(c) == []

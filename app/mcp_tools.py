@@ -33,6 +33,10 @@ def reranker() -> CrossEncoder | None:
 def qdrant() -> QdrantClient:
     return QdrantClient(url=settings.qdrant_url)
 
+#: Máximo de resultados que una búsqueda examina al descartar generaciones sin confirmar.
+MAX_SCANNED_HITS = 2000
+
+
 def generation_record_id(source: str, gen: str) -> str:
     """Id del registro de generación; debe coincidir con `ingest/reconcile.py`."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"source-gen:{source}#{gen}"))
@@ -60,35 +64,50 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
         must.append(qm.FieldCondition(key="source", match=qm.MatchValue(value=source)))
     client = qdrant()
     limit = max(k * 3, k)
-    options = {
-        "collection_name": settings.qdrant_collection,
-        # Sobre-recupera: se descartan después los puntos de generaciones sin confirmar.
-        "limit": min(limit * 4, 200),
-        "query_filter": qm.Filter(must=must) if must else None,
-        "with_payload": True,
-    }
-    if hasattr(client, "query_points"):
-        hits = client.query_points(query=vector, **options).points
-    else:
-        hits = client.search(query_vector=vector, **options)
-    committed = _committed_generations(
-        client,
-        {((h.payload or {}).get("source"), (h.payload or {}).get("gen")) for h in hits if (h.payload or {}).get("gen")},
-    )
+    page_size = max(limit * 4, 50)
+    query_filter = qm.Filter(must=must) if must else None
+    committed: set[tuple[str, str]] = set()
+    checked: set[tuple[str, str]] = set()
     items = []
-    for h in hits:
-        payload = h.payload or {}
-        # Visibles: puntos antiguos (sin `gen`) y generaciones con registro confirmado.
-        if payload.get("gen") and (payload.get("source"), payload.get("gen")) not in committed:
-            continue
-        items.append({
-            "text": payload.get("text", ""),
-            "score": float(h.score),
-            "source": payload.get("source", "unknown"),
-            "cursor": {"page": payload.get("page"), "chunk_id": payload.get("chunk_id")},
-        })
-        if len(items) >= limit:
+    offset = 0
+    # Pagina filtrando sobre la marcha: muchos puntos sin confirmar entre los más
+    # cercanos no deben dejar la respuesta vacía. Tope de coste: MAX_SCANNED_HITS.
+    while len(items) < limit and offset < MAX_SCANNED_HITS:
+        size = min(page_size, MAX_SCANNED_HITS - offset)
+        options = {
+            "collection_name": settings.qdrant_collection,
+            "limit": size,
+            "offset": offset,
+            "query_filter": query_filter,
+            "with_payload": True,
+        }
+        if hasattr(client, "query_points"):
+            hits = client.query_points(query=vector, **options).points
+        else:
+            hits = client.search(query_vector=vector, **options)
+        pending = {
+            ((h.payload or {}).get("source"), (h.payload or {}).get("gen"))
+            for h in hits
+            if (h.payload or {}).get("gen")
+        } - checked
+        committed |= _committed_generations(client, pending)
+        checked |= pending
+        for h in hits:
+            payload = h.payload or {}
+            # Visibles: puntos antiguos (sin `gen`) y generaciones con registro confirmado.
+            if payload.get("gen") and (payload.get("source"), payload.get("gen")) not in committed:
+                continue
+            items.append({
+                "text": payload.get("text", ""),
+                "score": float(h.score),
+                "source": payload.get("source", "unknown"),
+                "cursor": {"page": payload.get("page"), "chunk_id": payload.get("chunk_id")},
+            })
+            if len(items) >= limit:
+                break
+        if len(hits) < size:
             break
+        offset += size
     ce = reranker()
     if ce and len(items) > 1:
         scores = ce.predict([(query, it["text"]) for it in items])

@@ -251,13 +251,23 @@ def legacy_sources(sources: list[str]) -> list[str]:
 
 
 def purge_legacy(qdrant: QdrantClient, collection: str, sources: list[str]) -> None:
-    """Borra puntos del esquema antiguo. Llamar solo tras una ingesta completa correcta."""
+    """Borra puntos del esquema antiguo. Llamar solo tras una ingesta completa correcta.
+
+    Solo toca puntos SIN `gen` (anteriores al esquema de generaciones): un punto con
+    `gen` lo escribió este esquema con su `source` real (p. ej. un `a.md` de primer
+    nivel ingerido antes) y nunca se clasifica como antiguo por la entrada actual.
+    """
     legacy = legacy_sources(sources)
     if not legacy:
         return
     qdrant.delete(
         collection,
         points_selector=qm.FilterSelector(
-            filter=qm.Filter(must=[qm.FieldCondition(key="source", match=qm.MatchAny(any=legacy))])
+            filter=qm.Filter(
+                must=[
+                    qm.FieldCondition(key="source", match=qm.MatchAny(any=legacy)),
+                    qm.IsEmptyCondition(is_empty=qm.PayloadField(key="gen")),
+                ]
+            )
         ),
     )
