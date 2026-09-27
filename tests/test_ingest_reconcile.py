@@ -99,15 +99,51 @@ def test_concurrent_newer_run_finishing_first_wins():
     _only_generation(c, 2, 7)
 
 
-def test_concurrent_older_run_finishing_first_is_superseded():
-    # B (ts=2) escribe un lote; A (ts=1) empieza y termina entero mientras; B termina después.
+def test_newer_partial_does_not_supersede_older_complete_until_it_completes():
+    # B (ts=2) escribe un lote; A (ts=1) termina entero mientras: A se mantiene
+    # (B aún puede fallar). Cuando B termina, borra a A.
     c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
 
     def run_a():
-        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 0
+        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
+        assert sum(p.get("gen_ts") == 1 for p in _payloads(c)) == 10
 
     assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=run_a), batch_size=4, gen_ts=2) == 7
     _only_generation(c, 2, 7)
+
+
+def test_newer_partial_that_fails_keeps_older_complete():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def failing_b():
+        for i in range(7):
+            if i == 5:
+                assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
+                raise RuntimeError("B falla")
+            cid = f"x/a.md:1:{i}"
+            yield cid, [0.1, 0.2], {"source": "x/a.md", "chunk_id": cid}
+
+    with pytest.raises(RuntimeError):
+        replace_source(c, "docs", "x/a.md", failing_b(), batch_size=4, gen_ts=2)
+    _only_generation(c, 1, 10)
+    assert all(p.get("complete") is True for p in _payloads(c))
+
+
+def test_equal_gen_ts_tie_leaves_exactly_one_generation():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    gens = []
+
+    def run_a():
+        replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=5)
+        gens.append({p["gen"] for p in _payloads(c) if "gen" in p})
+
+    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=run_a), batch_size=4, gen_ts=5)
+    payloads = _payloads(c)
+    remaining = {p["gen"] for p in payloads}
+    assert len(remaining) == 1
+    assert len(payloads) in (7, 10)
+    # Gana la mayor en el orden (gen_ts, gen).
+    assert remaining == {max(gens[0] | remaining)}
 
 
 def test_older_run_finishing_before_newer_writes_is_replaced_later():

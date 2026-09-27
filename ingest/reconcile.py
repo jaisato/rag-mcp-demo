@@ -59,9 +59,11 @@ def replace_source(
     Devuelve los puntos publicados (0 si otra ejecución más reciente la sustituyó).
 
     Ejecuciones concurrentes del mismo `source` (contenedores distintos, sin cerrojo
-    compartido) se ordenan por `gen_ts` (instante de inicio): al terminar, una
-    ejecución solo borra generaciones más antiguas que la suya y, si ya existe una
-    más reciente, se retira ella misma. Nunca borra generaciones más nuevas.
+    compartido) se ordenan por (`gen_ts`, `gen`): `gen_ts` es el instante de inicio y
+    `gen` desempata. Al terminar, la generación se marca `complete`; si ya existe una
+    generación completa posterior, esta se retira; si no, borra todas las anteriores
+    (completas o no). Una generación posterior aún en curso no hace retirarse a
+    esta: cuando termine, será ella quien borre a esta.
     """
     gen = uuid.uuid4().hex
     # Microsegundos: cabe exacto en un float64 (los Range de Qdrant son float).
@@ -86,17 +88,15 @@ def replace_source(
         # Deshace la generación a medias (mejor esfuerzo); la anterior sigue intacta.
         _delete_own_generation(qdrant, collection, source, gen)
         raise
-    newer = qdrant.count(
-        collection,
-        count_filter=qm.Filter(must=[source_cond, qm.FieldCondition(key="gen_ts", range=qm.Range(gt=gen_ts))]),
-        exact=True,
-    ).count
-    if newer:
-        logger.info("Generación %s de %s sustituida por una ejecución más reciente; se retira", gen, source)
+    # Marca la generación como completa: solo una generación completa puede
+    # sustituir a otra (una más nueva aún en curso podría fallar).
+    qdrant.set_payload(collection, payload={"complete": True}, points=_own_generation(source, gen))
+    if _newer_complete_exists(qdrant, collection, source, gen_ts, gen):
+        logger.info("Generación %s de %s sustituida por una generación completa más reciente; se retira", gen, source)
         _delete_own_generation(qdrant, collection, source, gen)
         return 0
-    # Éxito: retira solo generaciones más antiguas (y puntos sin gen_ts, anteriores
-    # a este esquema), incluido lo que el fichero ya no genera.
+    # Retira todo lo anterior en el orden (gen_ts, gen), completo o no, y los puntos
+    # sin gen_ts (anteriores a este esquema). Nunca toca generaciones posteriores.
     qdrant.delete(
         collection,
         points_selector=qm.FilterSelector(
@@ -109,7 +109,54 @@ def replace_source(
             )
         ),
     )
+    older_ties = sorted(g for g in _gens_with_ts(qdrant, collection, source, gen_ts) if g < gen)
+    if older_ties:
+        qdrant.delete(
+            collection,
+            points_selector=qm.FilterSelector(
+                filter=qm.Filter(must=[source_cond, qm.FieldCondition(key="gen", match=qm.MatchAny(any=older_ties))])
+            ),
+        )
     return count
+
+
+def _gens_with_ts(
+    qdrant: QdrantClient, collection: str, source: str, gen_ts: int, *, complete_only: bool = False
+) -> set[str]:
+    """Generaciones de `source` con exactamente este `gen_ts` (desempate por `gen`)."""
+    must = [
+        qm.FieldCondition(key="source", match=qm.MatchValue(value=source)),
+        qm.FieldCondition(key="gen_ts", range=qm.Range(gte=gen_ts, lte=gen_ts)),
+    ]
+    if complete_only:
+        must.append(qm.FieldCondition(key="complete", match=qm.MatchValue(value=True)))
+    gens: set[str] = set()
+    offset = None
+    while True:
+        records, offset = qdrant.scroll(
+            collection, scroll_filter=qm.Filter(must=must), limit=256, offset=offset, with_payload=["gen"]
+        )
+        gens.update(str((r.payload or {}).get("gen")) for r in records)
+        if offset is None:
+            return gens
+
+
+def _newer_complete_exists(qdrant: QdrantClient, collection: str, source: str, gen_ts: int, gen: str) -> bool:
+    """¿Hay una generación completa posterior en el orden total (gen_ts, gen)?"""
+    newer = qdrant.count(
+        collection,
+        count_filter=qm.Filter(
+            must=[
+                qm.FieldCondition(key="source", match=qm.MatchValue(value=source)),
+                qm.FieldCondition(key="gen_ts", range=qm.Range(gt=gen_ts)),
+                qm.FieldCondition(key="complete", match=qm.MatchValue(value=True)),
+            ]
+        ),
+        exact=True,
+    ).count
+    if newer:
+        return True
+    return any(g > gen for g in _gens_with_ts(qdrant, collection, source, gen_ts, complete_only=True))
 
 
 def legacy_sources(sources: list[str]) -> list[str]:
