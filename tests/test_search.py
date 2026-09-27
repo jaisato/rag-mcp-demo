@@ -256,3 +256,71 @@ def test_search_retries_when_pointer_changes_mid_query(monkeypatch):
     assert _texts() == ["v2"]
     assert _texts(source="a") == ["v2"]
     assert len(calls) >= 2
+
+
+def _legacy_first_commit_env(monkeypatch, *, on="query"):
+    """Fuente "a" solo con puntos antiguos (sin puntero); su primera generación está
+    escrita y se confirma durante la primera consulta."""
+    from qdrant_client.http import models as qm
+
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    meta = reconcile._ensure_meta(client, "docs")
+    client.upsert(meta, points=[qm.PointStruct(  # otra fuente con puntero
+        id=reconcile.active_pointer_id("z"), vector=[1.0], payload={"kind": "active", "source": "z", "active_gen": "gz"}
+    )])
+    client.upsert("docs", points=[
+        qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "antiguo", "source": "a"}),
+        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "nuevo", "source": "a", "gen": "g1"}),
+    ])
+    calls = []
+    committed = []
+
+    def commit():
+        if not committed:
+            committed.append(1)
+            client.upsert(meta, points=[qm.PointStruct(
+                id=reconcile.active_pointer_id("a"), vector=[1.0],
+                payload={"kind": "active", "source": "a", "active_gen": "g1"},
+            )])
+
+    class Committing:
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        def query_points(self, *a, **k):
+            result = client.query_points(*a, **k)
+            if on == "query":
+                commit()
+            calls.append(1)
+            return result
+
+        def retrieve(self, *a, **k):
+            result = client.retrieve(*a, **k)
+            # Modo respaldo: confirma justo después de que el post-filtro lea los
+            # punteros de las fuentes examinadas ("a" aún sin puntero).
+            if on == "pointer-read" and calls and reconcile.active_pointer_id("a") in k.get("ids", a[1] if len(a) > 1 else []):
+                commit()
+            return result
+
+    monkeypatch.setattr(mcp_tools, "qdrant", lambda: Committing())
+    return calls
+
+
+def test_first_commit_of_legacy_source_mid_search_retries_exact(monkeypatch):
+    calls = _legacy_first_commit_env(monkeypatch)
+    assert _texts() == ["nuevo"]
+    assert len(calls) >= 2
+
+
+def test_first_commit_of_legacy_source_mid_search_retries_source(monkeypatch):
+    calls = _legacy_first_commit_env(monkeypatch)
+    assert _texts(source="a") == ["nuevo"]
+    assert len(calls) >= 2
+
+
+def test_first_commit_of_legacy_source_mid_search_retries_fallback(monkeypatch):
+    calls = _legacy_first_commit_env(monkeypatch, on="pointer-read")
+    monkeypatch.setattr(mcp_tools, "MAX_POINTERS_IN_FILTER", 0)
+    assert _texts() == ["nuevo"]
+    assert len(calls) >= 2

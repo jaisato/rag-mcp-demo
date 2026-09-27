@@ -143,8 +143,12 @@ def _visibility_filter(pointers: Any, source: str | None) -> qm.Filter | None:
 
 def _scan(
     client: Any, vector: list[float], source: str | None, pointers: Any, limit: int
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Consulta paginada con post-filtro; devuelve los resultados y los punteros usados."""
+) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
+    """Consulta paginada con post-filtro.
+
+    Devuelve los resultados y la instantánea de punteros de TODAS las fuentes
+    examinadas (`None` = sin puntero), para poder comprobar después si cambió.
+    """
     query_filter = _visibility_filter(pointers, source)
     if query_filter is None:
         # Demasiados punteros para el filtro: se excluyen en la consulta al menos
@@ -155,6 +159,7 @@ def _scan(
         query_filter = qm.Filter(must=must or None, must_not=must_not) if (must or must_not) else None
     page_size = max(limit * 4, 50)
     active: dict[str, str] = {}
+    snapshot: dict[str, str | None] = {}
     checked: set[str | None] = set()
     items: list[dict[str, Any]] = []
     offset = 0
@@ -173,7 +178,9 @@ def _scan(
         else:
             hits = client.search(query_vector=vector, **options)
         new_sources = {(h.payload or {}).get("source") for h in hits} - checked
-        active.update(_active_generations(client, {x for x in new_sources if x}))
+        found = _active_generations(client, {x for x in new_sources if x})
+        active.update(found)
+        snapshot.update({x: found.get(x) for x in new_sources if x})
         checked |= new_sources
         for h in hits:
             payload = h.payload or {}
@@ -196,7 +203,7 @@ def _scan(
         if len(hits) < page_size:
             break
         offset += page_size
-    return items, active
+    return items, snapshot
 
 
 def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, Any]:
@@ -211,7 +218,10 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
         pointers = _read_pointers(client, source)
         items, seen = _scan(client, vector, source, pointers, limit)
         if pointers is _TOO_MANY:
-            stable = _active_generations(client, set(seen)) == seen
+            # Todas las fuentes examinadas, también las que no tenían puntero (None):
+            # si una fuente antigua confirma su primera generación, None→gen es cambio.
+            now = _active_generations(client, set(seen))
+            stable = all(now.get(src) == gen for src, gen in seen.items())
         else:
             stable = _read_pointers(client, source) == pointers
         if stable:
