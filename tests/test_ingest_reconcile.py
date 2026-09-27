@@ -71,3 +71,51 @@ def test_failure_after_first_batch_keeps_old_generation_and_no_leftovers():
     payloads = _payloads(c)
     assert len(payloads) == 70
     assert all("gen" not in p for p in payloads)
+
+
+def _items_then(source, n, *, at, action):
+    for i in range(n):
+        if i == at:
+            action()
+        cid = f"{source}:1:{i}"
+        yield cid, [0.1, 0.2], {"source": source, "chunk_id": cid}
+
+
+def _only_generation(c, gen_ts, n):
+    payloads = [p for p in _payloads(c) if p["source"] == "x/a.md"]
+    assert len(payloads) == n
+    assert {p.get("gen_ts") for p in payloads} == {gen_ts}
+    assert len({p["gen"] for p in payloads}) == 1
+
+
+def test_concurrent_newer_run_finishing_first_wins():
+    # A (ts=1) escribe un lote; B (ts=2) empieza y termina entero; A termina después.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def run_b():
+        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=2) == 7
+
+    assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 10, at=6, action=run_b), batch_size=4, gen_ts=1) == 0
+    _only_generation(c, 2, 7)
+
+
+def test_concurrent_older_run_finishing_first_is_superseded():
+    # B (ts=2) escribe un lote; A (ts=1) empieza y termina entero mientras; B termina después.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def run_a():
+        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 0
+
+    assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=run_a), batch_size=4, gen_ts=2) == 7
+    _only_generation(c, 2, 7)
+
+
+def test_older_run_finishing_before_newer_writes_is_replaced_later():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def run_a():
+        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
+        _only_generation(c, 1, 10)
+
+    assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=0, action=run_a), batch_size=4, gen_ts=2) == 7
+    _only_generation(c, 2, 7)

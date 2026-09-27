@@ -7,9 +7,11 @@ Esquema de generaciones: cada reingesta de un fichero usa una generación nueva
 streaming por lotes acotados (memoria constante). Solo si todo el fichero se
 procesó sin errores se borran las generaciones anteriores; si algo falla, se
 borra la generación nueva y la anterior queda intacta. Mientras dura la ingesta
-de un fichero, las búsquedas pueden ver brevemente ambas generaciones.
+de un fichero, las búsquedas pueden ver brevemente ambas generaciones. Las
+ejecuciones concurrentes se ordenan por `gen_ts` (ver `replace_source`).
 """
 import logging
+import time
 import uuid
 from collections.abc import Iterable
 
@@ -24,15 +26,22 @@ def point_id(chunk_id: str, gen: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{chunk_id}#{gen}"))
 
 
-def _source_filter(source: str, *, gen: str, same_gen: bool) -> qm.FilterSelector:
-    source_cond = qm.FieldCondition(key="source", match=qm.MatchValue(value=source))
-    gen_cond = qm.FieldCondition(key="gen", match=qm.MatchValue(value=gen))
-    if same_gen:
-        flt = qm.Filter(must=[source_cond, gen_cond])
-    else:
-        # Incluye los puntos sin `gen` (anteriores a este esquema).
-        flt = qm.Filter(must=[source_cond], must_not=[gen_cond])
-    return qm.FilterSelector(filter=flt)
+def _own_generation(source: str, gen: str) -> qm.FilterSelector:
+    return qm.FilterSelector(
+        filter=qm.Filter(
+            must=[
+                qm.FieldCondition(key="source", match=qm.MatchValue(value=source)),
+                qm.FieldCondition(key="gen", match=qm.MatchValue(value=gen)),
+            ]
+        )
+    )
+
+
+def _delete_own_generation(qdrant: QdrantClient, collection: str, source: str, gen: str) -> None:
+    try:
+        qdrant.delete(collection, points_selector=_own_generation(source, gen))
+    except Exception:  # no debe ocultar el error original
+        logger.warning("No se pudo deshacer la generación %s de %s", gen, source, exc_info=True)
 
 
 def replace_source(
@@ -42,17 +51,31 @@ def replace_source(
     items: Iterable[tuple[str, list[float], dict]],
     *,
     batch_size: int = BATCH_SIZE,
+    gen_ts: int | None = None,
 ) -> int:
     """Sustituye los puntos de `source` por los `(chunk_id, vector, payload)` de `items`.
 
     `items` puede ser un generador que calcula los embeddings bajo demanda.
+    Devuelve los puntos publicados (0 si otra ejecución más reciente la sustituyó).
+
+    Ejecuciones concurrentes del mismo `source` (contenedores distintos, sin cerrojo
+    compartido) se ordenan por `gen_ts` (instante de inicio): al terminar, una
+    ejecución solo borra generaciones más antiguas que la suya y, si ya existe una
+    más reciente, se retira ella misma. Nunca borra generaciones más nuevas.
     """
     gen = uuid.uuid4().hex
+    # Microsegundos: cabe exacto en un float64 (los Range de Qdrant son float).
+    gen_ts = time.time_ns() // 1000 if gen_ts is None else gen_ts
+    source_cond = qm.FieldCondition(key="source", match=qm.MatchValue(value=source))
     batch: list[qm.PointStruct] = []
     count = 0
     try:
         for cid, vector, payload in items:
-            batch.append(qm.PointStruct(id=point_id(cid, gen), vector=vector, payload={**payload, "gen": gen}))
+            batch.append(
+                qm.PointStruct(
+                    id=point_id(cid, gen), vector=vector, payload={**payload, "gen": gen, "gen_ts": gen_ts}
+                )
+            )
             count += 1
             if len(batch) >= batch_size:
                 qdrant.upsert(collection, points=batch)
@@ -61,13 +84,31 @@ def replace_source(
             qdrant.upsert(collection, points=batch)
     except BaseException:
         # Deshace la generación a medias (mejor esfuerzo); la anterior sigue intacta.
-        try:
-            qdrant.delete(collection, points_selector=_source_filter(source, gen=gen, same_gen=True))
-        except Exception:  # no debe ocultar el error original
-            logger.warning("No se pudo deshacer la generación %s de %s", gen, source, exc_info=True)
+        _delete_own_generation(qdrant, collection, source, gen)
         raise
-    # Éxito: retira las generaciones anteriores (incluido lo que el fichero ya no genera).
-    qdrant.delete(collection, points_selector=_source_filter(source, gen=gen, same_gen=False))
+    newer = qdrant.count(
+        collection,
+        count_filter=qm.Filter(must=[source_cond, qm.FieldCondition(key="gen_ts", range=qm.Range(gt=gen_ts))]),
+        exact=True,
+    ).count
+    if newer:
+        logger.info("Generación %s de %s sustituida por una ejecución más reciente; se retira", gen, source)
+        _delete_own_generation(qdrant, collection, source, gen)
+        return 0
+    # Éxito: retira solo generaciones más antiguas (y puntos sin gen_ts, anteriores
+    # a este esquema), incluido lo que el fichero ya no genera.
+    qdrant.delete(
+        collection,
+        points_selector=qm.FilterSelector(
+            filter=qm.Filter(
+                must=[source_cond],
+                should=[
+                    qm.FieldCondition(key="gen_ts", range=qm.Range(lt=gen_ts)),
+                    qm.IsEmptyCondition(is_empty=qm.PayloadField(key="gen_ts")),
+                ],
+            )
+        ),
+    )
     return count
 
 
