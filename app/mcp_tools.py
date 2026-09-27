@@ -1,11 +1,15 @@
 from __future__ import annotations
+
 from functools import lru_cache
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
+
 if TYPE_CHECKING:
-    from sentence_transformers import SentenceTransformer, CrossEncoder
+    from sentence_transformers import CrossEncoder, SentenceTransformer
 from settings import settings
+
 
 @lru_cache(maxsize=1)
 def embedder() -> SentenceTransformer:
@@ -33,11 +37,14 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
     must = []
     if source:
         must.append(qm.FieldCondition(key="source", match=qm.MatchValue(value=source)))
+    # Las generaciones en curso de la ingesta (`complete: false`) no son visibles;
+    # los puntos antiguos sin el campo sí.
+    unpublished = [qm.FieldCondition(key="complete", match=qm.MatchValue(value=False))]
     client = qdrant()
     options = {
         "collection_name": settings.qdrant_collection,
         "limit": max(k * 3, k),
-        "query_filter": qm.Filter(must=must) if must else None,
+        "query_filter": qm.Filter(must=must or None, must_not=unpublished),
         "with_payload": True,
     }
     if hasattr(client, "query_points"):

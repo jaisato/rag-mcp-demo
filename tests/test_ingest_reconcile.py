@@ -7,7 +7,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
-from reconcile import legacy_sources, purge_legacy, replace_source
+from reconcile import legacy_sources, meta_collection, purge_legacy, replace_source
 
 
 def _client_with(points):
@@ -155,3 +155,53 @@ def test_older_run_finishing_before_newer_writes_is_replaced_later():
 
     assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=0, action=run_a), batch_size=4, gen_ts=2) == 7
     _only_generation(c, 2, 7)
+
+
+def _records(c):
+    pts, _ = c.scroll(meta_collection("docs"), limit=100, with_payload=True)
+    return [p.payload for p in pts]
+
+
+def test_empty_newer_generation_that_completes_makes_older_run_withdraw():
+    # B (ts=2) no genera fragmentos (fichero vaciado) y se publica mientras A (ts=1)
+    # escribe: A debe retirarse al terminar aunque B no tenga puntos.
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def run_b():
+        assert replace_source(c, "docs", "x/a.md", iter(()), batch_size=4, gen_ts=2) == 0
+
+    assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 10, at=6, action=run_b), batch_size=4, gen_ts=1) == 0
+    assert [p for p in _payloads(c) if p["source"] == "x/a.md"] == []
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(2, True)]
+
+
+def test_publication_failure_rolls_back_own_generation():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    class FailingPublish:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def set_payload(self, *a, **k):
+            raise RuntimeError("set_payload falla")
+
+    with pytest.raises(RuntimeError):
+        replace_source(FailingPublish(c), "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1)
+    payloads = _payloads(c)
+    assert len(payloads) == 5 and all("gen" not in p for p in payloads)
+    assert _records(c) == []
+
+
+def test_unpublished_points_are_marked_incomplete_during_ingest():
+    c = _client_with([("x/a.md", "x/a.md:1:0")])
+    seen = []
+
+    def observe():
+        seen.extend(p.get("complete") for p in _payloads(c) if "gen" in p)
+
+    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=observe), batch_size=4, gen_ts=1)
+    assert seen and set(seen) == {False}
+    assert {p.get("complete") for p in _payloads(c)} == {True}
