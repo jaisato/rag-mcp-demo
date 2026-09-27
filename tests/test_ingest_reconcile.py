@@ -312,3 +312,24 @@ def test_purge_legacy_still_removes_pre_scheme_points():
     c = _client_with([("a.md", "a.md:1:0")])
     purge_legacy(c, "docs", ["x/a.md"])
     assert _payloads(c) == []
+
+
+def test_legacy_purge_is_opt_in():
+    from reconcile import finalize_ingest, migrate_legacy_enabled
+
+    c = _client_with([("a.md", "a.md:1:0")])
+    finalize_ingest(c, "docs", ["x/a.md"])  # por defecto: nunca purga
+    assert len(_payloads(c)) == 1
+    finalize_ingest(c, "docs", ["x/a.md"], migrate_legacy=migrate_legacy_enabled(True, env={}))
+    assert _payloads(c) == []
+    assert migrate_legacy_enabled(False, env={}) is False
+    assert migrate_legacy_enabled(False, env={"MIGRATE_LEGACY": "1"}) is True
+
+
+def test_reset_collection_drops_documents_and_records():
+    from reconcile import reset_collection
+
+    c = _client_with([("a.md", "a.md:1:0")])
+    replace_source(c, "docs", "b.md", _items("b.md", 2), gen_ts=1)
+    reset_collection(c, "docs")
+    assert not c.collection_exists("docs") and not c.collection_exists(meta_collection("docs"))

@@ -35,6 +35,8 @@ def qdrant() -> QdrantClient:
 
 #: Máximo de resultados que una búsqueda examina al descartar generaciones sin confirmar.
 MAX_SCANNED_HITS = 2000
+#: Máximo de ingestas en curso que se excluyen en la propia consulta vectorial.
+MAX_PENDING_GENERATIONS = 1000
 
 
 def generation_record_id(source: str, gen: str) -> str:
@@ -57,6 +59,20 @@ def _committed_generations(client: Any, pairs: set[tuple[str, str]]) -> set[tupl
     }
 
 
+def _pending_generations(client: Any) -> set[str]:
+    """`gen` de las ingestas en curso (registro con complete=false); son pocas."""
+    meta = f"{settings.qdrant_collection}_sources"
+    if not hasattr(client, "scroll") or not client.collection_exists(meta):
+        return set()
+    records, _ = client.scroll(
+        meta,
+        scroll_filter=qm.Filter(must=[qm.FieldCondition(key="complete", match=qm.MatchValue(value=False))]),
+        limit=MAX_PENDING_GENERATIONS,
+        with_payload=["gen"],
+    )
+    return {str(r.payload["gen"]) for r in records if r.payload and r.payload.get("gen")}
+
+
 def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, Any]:
     vector = embedder().encode(query, normalize_embeddings=True).tolist()
     must = []
@@ -65,7 +81,13 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
     client = qdrant()
     limit = max(k * 3, k)
     page_size = max(limit * 4, 50)
-    query_filter = qm.Filter(must=must) if must else None
+    # Las generaciones en curso (registro pendiente, escrito antes que sus puntos)
+    # se excluyen ya en la consulta vectorial; el post-filtro por registro
+    # confirmado queda como red de seguridad para puntos sin registro (p. ej. una
+    # ingesta que murió antes de escribirlo).
+    pending = _pending_generations(client)
+    must_not = [qm.FieldCondition(key="gen", match=qm.MatchAny(any=sorted(pending)))] if pending else None
+    query_filter = qm.Filter(must=must or None, must_not=must_not) if (must or must_not) else None
     committed: set[tuple[str, str]] = set()
     checked: set[tuple[str, str]] = set()
     items = []

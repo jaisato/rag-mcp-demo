@@ -120,3 +120,22 @@ def test_committed_hits_found_behind_many_uncommitted_neighbors(monkeypatch):
     ])
     client.upsert("docs", points=[qm.PointStruct(id=999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])
     assert _texts() == ["visible"]
+
+
+def test_pending_generation_excluded_in_vector_query(monkeypatch):
+    from qdrant_client.http import models as qm
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+    import reconcile
+
+    client = _search_env(monkeypatch)
+    meta = reconcile._ensure_meta(client, "docs")
+    reconcile._write_record(client, meta, "a", "x", 1, complete=False)  # ingesta en curso
+    # 3000 puntos de esa ingesta, más cercanos que el único visible (por encima del tope).
+    for start in range(0, 3000, 500):
+        client.upsert("docs", points=[
+            qm.PointStruct(id=i + 1, vector=[1.0, 0.0], payload={"text": f"pendiente-{i}", "source": "a", "gen": "x", "gen_ts": 1})
+            for i in range(start, start + 500)
+        ])
+    client.upsert("docs", points=[qm.PointStruct(id=9999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])
+    assert _texts() == ["visible"]

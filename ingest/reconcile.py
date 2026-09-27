@@ -22,6 +22,7 @@ Esquema de generaciones:
   registra y lo que quede lo limpia la siguiente ingesta.
 """
 import logging
+import os
 import time
 import uuid
 from collections.abc import Iterable
@@ -271,3 +272,28 @@ def purge_legacy(qdrant: QdrantClient, collection: str, sources: list[str]) -> N
             )
         ),
     )
+
+
+def migrate_legacy_enabled(flag: bool = False, env: dict | None = None) -> bool:
+    """La purga de nombres base antiguos es opcional: `--migrate-legacy` o `MIGRATE_LEGACY=1`."""
+    value = (os.environ if env is None else env).get("MIGRATE_LEGACY", "")
+    return flag or value.strip().lower() in {"1", "true", "yes"}
+
+
+def finalize_ingest(qdrant: QdrantClient, collection: str, sources: list[str], *, migrate_legacy: bool = False) -> None:
+    """Pasos tras ingerir todos los ficheros sin errores.
+
+    La purga de `purge_legacy` infiere los restos antiguos a partir de la entrada
+    actual, lo que es ambiguo (un `a.md` de primer nivel ingerido antes desde otra
+    raíz parecería un resto). Por eso solo se ejecuta si se pide explícitamente, en
+    la primera ingesta tras actualizar y con la raíz de entrada original completa.
+    """
+    if migrate_legacy:
+        purge_legacy(qdrant, collection, sources)
+
+
+def reset_collection(qdrant: QdrantClient, collection: str) -> None:
+    """Borra la colección de documentos y la de registros de generación."""
+    for name in (collection, meta_collection(collection)):
+        if qdrant.collection_exists(name):
+            qdrant.delete_collection(name)

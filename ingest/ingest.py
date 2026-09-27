@@ -5,7 +5,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from sentence_transformers import SentenceTransformer
 from utils import extract_text, chunk_text
-from reconcile import purge_legacy, replace_source
+from reconcile import finalize_ingest, migrate_legacy_enabled, replace_source, reset_collection
 
 load_dotenv("/work/.env")
 
@@ -16,6 +16,11 @@ def main():
     p.add_argument("--chunk", type=int, default=900)
     p.add_argument("--overlap", type=int, default=120)
     p.add_argument("--ocr", action="store_true")
+    p.add_argument("--migrate-legacy", action="store_true",
+                   help="Purga los puntos del esquema antiguo (path.name). Solo en la primera ingesta "
+                        "tras actualizar y con la raíz de entrada original completa (o MIGRATE_LEGACY=1).")
+    p.add_argument("--reset", action="store_true",
+                   help="Borra la colección (y sus registros de generación) antes de ingerir.")
     args = p.parse_args()
     if args.chunk <= 0 or not 0 <= args.overlap < args.chunk:
         p.error("--chunk debe ser > 0 y 0 <= --overlap < --chunk")
@@ -25,6 +30,8 @@ def main():
     model = SentenceTransformer(model_id)
     dim = model.get_sentence_embedding_dimension()
 
+    if args.reset:
+        reset_collection(qdrant, args.collection)
     if not qdrant.collection_exists(args.collection):
         qdrant.create_collection(args.collection, vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE))
 
@@ -45,9 +52,9 @@ def main():
         # Upsert primero y borrado de obsoletos después: un fallo a mitad no
         # deja el documento sin puntos buscables.
         replace_source(qdrant, args.collection, source, items())
-    # Solo tras ingerir todo sin errores: los puntos del esquema antiguo
-    # (source/id = path.name) de ficheros en subcarpetas quedarían duplicados.
-    purge_legacy(qdrant, args.collection, sources)
+    # Solo tras ingerir todo sin errores y solo si se pide: la purga de puntos del
+    # esquema antiguo (source/id = path.name) es ambigua (ver finalize_ingest).
+    finalize_ingest(qdrant, args.collection, sources, migrate_legacy=migrate_legacy_enabled(args.migrate_legacy))
     print(f"Ingestados {len(paths)} ficheros en colección {args.collection}")
 
 if __name__ == "__main__":

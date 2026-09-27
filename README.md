@@ -55,6 +55,24 @@ cp ~/Downloads/*.pdf data/raw/
 make ingest
 ```
 
+Reingestar es seguro: cada fichero se sustituye como una generación nueva que solo
+se hace visible al confirmarse, y las anteriores se retiran después.
+
+**Tras actualizar desde una versión anterior** (ids basados en `path.name`), la
+primera ingesta debe purgar esos puntos antiguos con la raíz de entrada original
+completa; la purga es opcional porque se infiere de la entrada y sería ambigua con
+entradas parciales:
+
+```bash
+make ingest-migrate   # = ingest.py ... --migrate-legacy  (o MIGRATE_LEGACY=1)
+```
+
+Alternativa sin ambigüedad: recrear el índice desde cero.
+
+```bash
+make reset-index      # = ingest.py ... --reset
+```
+
 OCR para PDFs escaneados:
 
 ```bash
