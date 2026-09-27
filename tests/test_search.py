@@ -45,49 +45,61 @@ def _ingest_items(source, texts):
         yield cid, [1.0, 0.0], {"source": source, "chunk_id": cid, "text": text}
 
 
-def test_record_id_matches_ingest():
+def _reconcile():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
     import reconcile
 
-    assert mcp_tools.generation_record_id("a.md", "g") == reconcile._record_id("a.md", "g")
+    return reconcile
 
 
-def test_search_shows_only_legacy_and_committed_generations(monkeypatch):
+def test_pointer_id_matches_ingest():
+    assert mcp_tools.active_pointer_id("a.md") == _reconcile().active_pointer_id("a.md")
+
+
+def test_search_shows_legacy_until_first_commit_then_only_active(monkeypatch):
     from qdrant_client.http import models as qm
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
-    import reconcile
-
+    reconcile = _reconcile()
     client = _search_env(monkeypatch)
-    client.upsert("docs", points=[qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "antiguo", "source": "b"})])
-    # Sin colección de registros: solo cuentan los puntos antiguos.
     client.upsert("docs", points=[
-        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "huerfano", "source": "a", "gen": "x", "gen_ts": 1})
+        qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "antiguo-a", "source": "a"}),
+        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "antiguo-b", "source": "b"}),
     ])
-    assert _texts() == ["antiguo"]
     seen_during_ingest = []
 
-    def during():
+    def items():
         yield from _ingest_items("a", ["nuevo-1"])
         seen_during_ingest.append(_texts())
-        yield from _ingest_items("a", ["nuevo-2"])
+        yield "a:1:1b", [1.0, 0.0], {"source": "a", "chunk_id": "a:1:1b", "text": "nuevo-2"}
 
-    def items():
-        for n, (cid, vec, payload) in enumerate(during()):
-            yield f"{cid}-{n}", vec, payload
-
-    reconcile.replace_source(client, "docs", "a", items(), batch_size=1, gen_ts=5)
-    assert seen_during_ingest == [["antiguo"]]  # sin confirmar: invisible
-    assert _texts() == ["antiguo", "nuevo-1", "nuevo-2"]
+    reconcile.replace_source(client, "docs", "a", items(), batch_size=1)
+    assert seen_during_ingest == [["antiguo-a", "antiguo-b"]]  # sin confirmar: invisible
+    assert _texts() == ["antiguo-b", "nuevo-1", "nuevo-2"]
     assert _texts(source="a") == ["nuevo-1", "nuevo-2"]
 
 
-def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
-    import reconcile
-
+def test_only_active_generation_visible_even_before_cleanup(monkeypatch):
+    reconcile = _reconcile()
     client = _search_env(monkeypatch)
-    reconcile.replace_source(client, "docs", "a", _ingest_items("a", ["v1"]), gen_ts=1)
+    reconcile.replace_source(client, "docs", "a", _ingest_items("a", ["v1"]))
+
+    class NoCleanup:
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        def delete(self, *a, **k):
+            raise RuntimeError("limpieza falla")
+
+    reconcile.replace_source(NoCleanup(), "docs", "a", _ingest_items("a", ["v2"]))
+    pts, _ = client.scroll("docs", limit=10, with_payload=True)
+    assert sorted(p.payload["text"] for p in pts) == ["v1", "v2"]  # ambas generaciones siguen
+    assert _texts() == ["v2"]  # pero solo la activa es visible
+
+
+def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    reconcile.replace_source(client, "docs", "a", _ingest_items("a", ["v1"]))
     meta = reconcile.meta_collection("docs")
 
     class Flaky:
@@ -96,7 +108,7 @@ def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
 
         def upsert(self, collection_name, *a, **k):
             points = k.get("points") or []
-            if collection_name == meta and points and points[0].payload.get("complete") is True:
+            if collection_name == meta and points and points[0].payload.get("kind") == "active":
                 raise TimeoutError("respuesta perdida")
             return client.upsert(collection_name, *a, **k)
 
@@ -104,8 +116,7 @@ def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
             raise ConnectionError("no se puede releer")
 
     with pytest.raises(TimeoutError):
-        reconcile.replace_source(Flaky(), "docs", "a", _ingest_items("a", ["v2"]), gen_ts=2)
-    # Los puntos de v2 se conservan pero no aparecen: sin duplicados en la búsqueda.
+        reconcile.replace_source(Flaky(), "docs", "a", _ingest_items("a", ["v2"]))
     assert _texts() == ["v1"]
 
 
@@ -115,7 +126,7 @@ def test_committed_hits_found_behind_many_uncommitted_neighbors(monkeypatch):
     client = _search_env(monkeypatch)
     # 300 puntos sin confirmar más cercanos a la consulta que el único visible.
     client.upsert("docs", points=[
-        qm.PointStruct(id=i, vector=[1.0, 0.0], payload={"text": f"sin-confirmar-{i}", "source": "a", "gen": "x", "gen_ts": 1})
+        qm.PointStruct(id=i, vector=[1.0, 0.0], payload={"text": f"sin-confirmar-{i}", "source": "a", "gen": "x"})
         for i in range(1, 301)
     ])
     client.upsert("docs", points=[qm.PointStruct(id=999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])
@@ -125,16 +136,17 @@ def test_committed_hits_found_behind_many_uncommitted_neighbors(monkeypatch):
 def test_pending_generation_excluded_in_vector_query(monkeypatch):
     from qdrant_client.http import models as qm
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
-    import reconcile
-
+    reconcile = _reconcile()
     client = _search_env(monkeypatch)
     meta = reconcile._ensure_meta(client, "docs")
-    reconcile._write_record(client, meta, "a", "x", 1, complete=False)  # ingesta en curso
+    # Marcador pendiente de una ingesta en curso de "a".
+    client.upsert(meta, points=[qm.PointStruct(
+        id=reconcile._pending_id("a", "x"), vector=[1.0], payload={"kind": "pending", "source": "a", "gen": "x"}
+    )])
     # 3000 puntos de esa ingesta, más cercanos que el único visible (por encima del tope).
     for start in range(0, 3000, 500):
         client.upsert("docs", points=[
-            qm.PointStruct(id=i + 1, vector=[1.0, 0.0], payload={"text": f"pendiente-{i}", "source": "a", "gen": "x", "gen_ts": 1})
+            qm.PointStruct(id=i + 1, vector=[1.0, 0.0], payload={"text": f"pendiente-{i}", "source": "a", "gen": "x"})
             for i in range(start, start + 500)
         ])
     client.upsert("docs", points=[qm.PointStruct(id=9999, vector=[0.6, 0.8], payload={"text": "visible", "source": "b"})])

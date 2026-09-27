@@ -39,38 +39,41 @@ MAX_SCANNED_HITS = 2000
 MAX_PENDING_GENERATIONS = 1000
 
 
-def generation_record_id(source: str, gen: str) -> str:
-    """Id del registro de generación; debe coincidir con `ingest/reconcile.py`."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"source-gen:{source}#{gen}"))
+def active_pointer_id(source: str) -> str:
+    """Id del puntero activo del fichero; debe coincidir con `ingest/reconcile.py`."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"active:{source}"))
 
 
-def _committed_generations(client: Any, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
-    """(source, gen) con registro `complete: true` en `<colección>_sources`."""
-    if not pairs:
-        return set()
+def _active_generations(client: Any, sources: set[str]) -> dict[str, str]:
+    """`active_gen` por `source` (solo los que tienen puntero) en `<colección>_sources`."""
+    if not sources or not hasattr(client, "collection_exists"):
+        return {}
     meta = f"{settings.qdrant_collection}_sources"
     if not client.collection_exists(meta):
-        return set()
-    records = client.retrieve(meta, ids=[generation_record_id(s, g) for s, g in pairs], with_payload=True)
+        return {}
+    records = client.retrieve(meta, ids=[active_pointer_id(s) for s in sources], with_payload=True)
     return {
-        (r.payload.get("source"), r.payload.get("gen"))
+        r.payload["source"]: r.payload.get("active_gen")
         for r in records
-        if r.payload and r.payload.get("complete") is True
+        if r.payload and r.payload.get("source")
     }
 
 
 def _pending_generations(client: Any) -> set[str]:
-    """`gen` de las ingestas en curso (registro con complete=false); son pocas."""
+    """`gen` de las ingestas en curso (marcadores pendientes que no son la activa); son pocas."""
     meta = f"{settings.qdrant_collection}_sources"
     if not hasattr(client, "scroll") or not client.collection_exists(meta):
         return set()
     records, _ = client.scroll(
         meta,
-        scroll_filter=qm.Filter(must=[qm.FieldCondition(key="complete", match=qm.MatchValue(value=False))]),
+        scroll_filter=qm.Filter(must=[qm.FieldCondition(key="kind", match=qm.MatchValue(value="pending"))]),
         limit=MAX_PENDING_GENERATIONS,
-        with_payload=["gen"],
+        with_payload=["gen", "source"],
     )
-    return {str(r.payload["gen"]) for r in records if r.payload and r.payload.get("gen")}
+    pairs = {(r.payload.get("source"), str(r.payload["gen"])) for r in records if r.payload and r.payload.get("gen")}
+    # Un marcador que quedó sin borrar tras confirmar no debe ocultar la generación activa.
+    active = _active_generations(client, {src for src, _ in pairs if src})
+    return {gen for src, gen in pairs if active.get(src) != gen}
 
 
 def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, Any]:
@@ -81,15 +84,14 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
     client = qdrant()
     limit = max(k * 3, k)
     page_size = max(limit * 4, 50)
-    # Las generaciones en curso (registro pendiente, escrito antes que sus puntos)
-    # se excluyen ya en la consulta vectorial; el post-filtro por registro
-    # confirmado queda como red de seguridad para puntos sin registro (p. ej. una
-    # ingesta que murió antes de escribirlo).
+    # Las generaciones en curso (marcador pendiente, escrito antes que sus puntos)
+    # se excluyen ya en la consulta vectorial; el post-filtro por puntero activo
+    # queda como red de seguridad (p. ej. restos de una ingesta que murió).
     pending = _pending_generations(client)
     must_not = [qm.FieldCondition(key="gen", match=qm.MatchAny(any=sorted(pending)))] if pending else None
     query_filter = qm.Filter(must=must or None, must_not=must_not) if (must or must_not) else None
-    committed: set[tuple[str, str]] = set()
-    checked: set[tuple[str, str]] = set()
+    active: dict[str, str] = {}
+    checked: set[str | None] = set()
     items = []
     offset = 0
     # Pagina filtrando sobre la marcha: muchos puntos sin confirmar entre los más
@@ -107,17 +109,18 @@ def doc_search(query: str, k: int = 5, source: str | None = None) -> dict[str, A
             hits = client.query_points(query=vector, **options).points
         else:
             hits = client.search(query_vector=vector, **options)
-        pending = {
-            ((h.payload or {}).get("source"), (h.payload or {}).get("gen"))
-            for h in hits
-            if (h.payload or {}).get("gen")
-        } - checked
-        committed |= _committed_generations(client, pending)
-        checked |= pending
+        new_sources = {(h.payload or {}).get("source") for h in hits} - checked
+        active.update(_active_generations(client, {x for x in new_sources if x}))
+        checked |= new_sources
         for h in hits:
             payload = h.payload or {}
-            # Visibles: puntos antiguos (sin `gen`) y generaciones con registro confirmado.
-            if payload.get("gen") and (payload.get("source"), payload.get("gen")) not in committed:
+            # Una sola generación visible por fichero: la del puntero activo; los
+            # puntos antiguos (sin `gen`) solo si el fichero aún no tiene puntero.
+            src = payload.get("source")
+            if src in active:
+                if payload.get("gen") != active[src]:
+                    continue
+            elif payload.get("gen"):
                 continue
             items.append({
                 "text": payload.get("text", ""),
