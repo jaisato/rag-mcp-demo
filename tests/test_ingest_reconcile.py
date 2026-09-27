@@ -244,3 +244,69 @@ def test_cleanup_failure_after_commit_keeps_published_generation():
     _only_generation(c, 1, 7)
     assert {p["complete"] for p in _payloads(c)} == {True}
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
+
+
+def _meta_record_upsert(c, *, apply, raise_=True):
+    meta = meta_collection("docs")
+
+    def upsert(collection_name, *a, **k):
+        points = k.get("points") or []
+        if collection_name == meta and points and points[0].payload.get("complete") is True:
+            if apply:
+                c.upsert(collection_name, *a, **k)
+            if raise_:
+                raise TimeoutError("respuesta perdida")
+            return None
+        return c.upsert(collection_name, *a, **k)
+
+    return upsert
+
+
+def test_commit_upsert_applied_but_raising_is_treated_as_committed():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    proxy = _Proxy(c, upsert=_meta_record_upsert(c, apply=True))
+    assert replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1) == 7
+    _only_generation(c, 1, 7)
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
+
+
+def test_commit_upsert_not_applied_rolls_back():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    proxy = _Proxy(c, upsert=_meta_record_upsert(c, apply=False))
+    with pytest.raises(TimeoutError):
+        replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1)
+    payloads = _payloads(c)
+    assert len(payloads) == 5 and all("gen" not in p for p in payloads)
+    assert _records(c) == []
+
+
+def test_commit_state_unknown_keeps_points():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+
+    def retrieve(*a, **k):
+        raise ConnectionError("Qdrant no responde")
+
+    proxy = _Proxy(c, upsert=_meta_record_upsert(c, apply=False), retrieve=retrieve)
+    with pytest.raises(TimeoutError):
+        replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1)
+    assert sum(p.get("gen_ts") == 1 for p in _payloads(c)) == 7
+
+
+def test_meta_collection_creation_race_is_tolerated():
+    c = _client_with([("x/a.md", "x/a.md:1:0")])
+
+    def collection_exists(name):
+        # La primera comprobación no ve la colección que otra ingesta está creando.
+        if name == meta_collection("docs") and not calls:
+            calls.append(name)
+            return False
+        return c.collection_exists(name)
+
+    def create_collection(name, *a, **k):
+        c.create_collection(name, *a, **k)  # la crea "la otra ingesta"
+        raise RuntimeError("Collection already exists")
+
+    calls: list[str] = []
+    proxy = _Proxy(c, collection_exists=collection_exists, create_collection=create_collection)
+    assert replace_source(proxy, "docs", "x/a.md", _items("x/a.md", 3), batch_size=4, gen_ts=1) == 3
+    _only_generation(c, 1, 3)

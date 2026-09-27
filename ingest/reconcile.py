@@ -46,8 +46,23 @@ def _record_id(source: str, gen: str) -> str:
 def _ensure_meta(qdrant: QdrantClient, collection: str) -> str:
     meta = meta_collection(collection)
     if not qdrant.collection_exists(meta):
-        qdrant.create_collection(meta, vectors_config=qm.VectorParams(size=1, distance=qm.Distance.DOT))
+        try:
+            qdrant.create_collection(meta, vectors_config=qm.VectorParams(size=1, distance=qm.Distance.DOT))
+        except Exception:
+            # Carrera: otra ingesta concurrente la creó entre la comprobación y aquí.
+            if not qdrant.collection_exists(meta):
+                raise
     return meta
+
+
+def _commit_state(qdrant: QdrantClient, meta: str, source: str, gen: str) -> bool | None:
+    """Relee el registro tras un error al confirmar: True/False, o None si no se puede saber."""
+    try:
+        records = qdrant.retrieve(meta, ids=[_record_id(source, gen)], with_payload=True)
+    except Exception:
+        logger.warning("No se pudo releer el registro %s/%s", source, gen, exc_info=True)
+        return None
+    return bool(records) and (records[0].payload or {}).get("complete") is True
 
 
 def _write_record(qdrant: QdrantClient, meta: str, source: str, gen: str, gen_ts: int, complete: bool) -> None:
@@ -183,11 +198,29 @@ def replace_source(
             payload={"complete": True},
             points=qm.FilterSelector(filter=qm.Filter(must=[_src(source), _gen(gen)])),
         )
-        _write_record(qdrant, meta, source, gen, gen_ts, complete=True)
     except BaseException:
         # Antes de confirmar: se deshace la propia generación y se relanza.
         _rollback(qdrant, collection, meta, source, gen)
         raise
+    try:
+        _write_record(qdrant, meta, source, gen, gen_ts, complete=True)
+    except BaseException:
+        # El upsert pudo aplicarse aunque la respuesta fallara: se relee el registro.
+        state = _commit_state(qdrant, meta, source, gen)
+        if state is False:
+            _rollback(qdrant, collection, meta, source, gen)
+            raise
+        if state is None:
+            # Estado desconocido: se prefiere un duplicado a perder datos. Los puntos
+            # se quedan; sin registro completo, la próxima ingesta los retirará.
+            logger.warning(
+                "No se pudo confirmar ni verificar la generación %s de %s; se conservan sus puntos",
+                gen,
+                source,
+                exc_info=True,
+            )
+            raise
+        logger.warning("El registro de %s/%s se aplicó pese al error; se da por confirmado", source, gen)
     # Tras la confirmación nunca se deshace: retirarse (si hay una generación
     # completa posterior) y borrar las anteriores es de mejor esfuerzo. Lo que
     # quede lo limpiará `_delete_older` en la siguiente ejecución.
