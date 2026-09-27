@@ -41,39 +41,33 @@ def test_top_level_namesake_is_not_treated_as_legacy():
     assert legacy_sources(["a.md", "x/a.md", "y/b.md"]) == ["b.md"]
 
 
-def test_replace_source_drops_stale_chunks_of_that_source_only():
-    c = _client_with([("x/a.md", "x/a.md:1:0"), ("x/a.md", "x/a.md:1:5"), ("y/a.md", "y/a.md:1:0")])
-    assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 2)) == 2
-    assert _chunk_ids(c) == ["x/a.md:1:0", "x/a.md:1:1", "y/a.md:1:0"]
+def _payloads(c):
+    pts, _ = c.scroll("docs", limit=500, with_payload=True)
+    return [p.payload for p in pts]
 
 
-def test_failing_embedding_keeps_existing_points():
-    c = _client_with([("x/a.md", "x/a.md:1:0"), ("x/a.md", "x/a.md:1:5")])
-
-    def failing():
-        yield "x/a.md:1:0", [0.1, 0.2], {"source": "x/a.md", "chunk_id": "x/a.md:1:0"}
-        raise RuntimeError("embedding failed")
-
-    with pytest.raises(RuntimeError):
-        replace_source(c, "docs", "x/a.md", failing())
-    assert _chunk_ids(c) == ["x/a.md:1:0", "x/a.md:1:5"]
+def test_success_leaves_only_the_new_generation():
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(10)] + [("y/a.md", "y/a.md:1:0")])
+    assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 70)) == 70
+    xs = [p for p in _payloads(c) if p["source"] == "x/a.md"]
+    assert len(xs) == 70
+    assert len({p["gen"] for p in xs}) == 1
+    assert sum(p["source"] == "y/a.md" for p in _payloads(c)) == 1
 
 
-def test_failure_after_first_batch_leaves_collection_unchanged():
+def test_failure_after_first_batch_keeps_old_generation_and_no_leftovers():
     old = [("x/a.md", f"x/a.md:1:{i}") for i in range(70)]
     c = _client_with(old)
-    before = c.retrieve("docs", ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, cid)) for _, cid in old], with_vectors=True)
 
     def failing():
         for i in range(100):
             if i == 80:
                 raise RuntimeError("embedding failed")
             cid = f"x/a.md:1:{i}"
-            yield cid, [0.9, 0.1], {"source": "x/a.md", "chunk_id": cid, "text": "nuevo"}
+            yield cid, [0.9, 0.1], {"source": "x/a.md", "chunk_id": cid}
 
     with pytest.raises(RuntimeError):
         replace_source(c, "docs", "x/a.md", failing())
-    after = c.retrieve("docs", ids=[p.id for p in before], with_vectors=True)
-    assert len(after) == 70
-    assert all("text" not in p.payload for p in after)
-    assert c.count("docs").count == 70
+    payloads = _payloads(c)
+    assert len(payloads) == 70
+    assert all("gen" not in p for p in payloads)
