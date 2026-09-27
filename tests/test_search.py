@@ -22,22 +22,88 @@ def test_qdrant_query_api_compatibility(monkeypatch, modern):
     assert ("query" if modern else "query_vector") in call.call_args.kwargs
 
 
-def test_search_hides_unpublished_generations(monkeypatch):
+def _search_env(monkeypatch):
     from qdrant_client import QdrantClient
     from qdrant_client.http import models as qm
 
     client = QdrantClient(":memory:")
     monkeypatch.setattr(mcp_tools.settings, "qdrant_collection", "docs", raising=False)
     client.create_collection("docs", vectors_config=qm.VectorParams(size=2, distance=qm.Distance.COSINE))
-    client.upsert("docs", points=[
-        qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "publicado", "source": "a", "complete": True}),
-        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "en curso", "source": "a", "complete": False}),
-        qm.PointStruct(id=3, vector=[1.0, 0.0], payload={"text": "antiguo", "source": "a"}),
-    ])
     monkeypatch.setattr(mcp_tools, "qdrant", lambda: client)
     monkeypatch.setattr(mcp_tools, "embedder", lambda: SimpleNamespace(encode=lambda *a, **kw: np.array([1.0, 0.0])))
     monkeypatch.setattr(mcp_tools, "reranker", lambda: None)
-    texts = sorted(it["text"] for it in mcp_tools.doc_search("q", k=5)["items"])
-    assert texts == ["antiguo", "publicado"]
-    texts = sorted(it["text"] for it in mcp_tools.doc_search("q", k=5, source="a")["items"])
-    assert texts == ["antiguo", "publicado"]
+    return client
+
+
+def _texts(**kw):
+    return sorted(it["text"] for it in mcp_tools.doc_search("q", k=5, **kw)["items"])
+
+
+def _ingest_items(source, texts):
+    for i, text in enumerate(texts):
+        cid = f"{source}:1:{i}"
+        yield cid, [1.0, 0.0], {"source": source, "chunk_id": cid, "text": text}
+
+
+def test_record_id_matches_ingest():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+    import reconcile
+
+    assert mcp_tools.generation_record_id("a.md", "g") == reconcile._record_id("a.md", "g")
+
+
+def test_search_shows_only_legacy_and_committed_generations(monkeypatch):
+    from qdrant_client.http import models as qm
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+    import reconcile
+
+    client = _search_env(monkeypatch)
+    client.upsert("docs", points=[qm.PointStruct(id=1, vector=[1.0, 0.0], payload={"text": "antiguo", "source": "b"})])
+    # Sin colección de registros: solo cuentan los puntos antiguos.
+    client.upsert("docs", points=[
+        qm.PointStruct(id=2, vector=[1.0, 0.0], payload={"text": "huerfano", "source": "a", "gen": "x", "gen_ts": 1})
+    ])
+    assert _texts() == ["antiguo"]
+    seen_during_ingest = []
+
+    def during():
+        yield from _ingest_items("a", ["nuevo-1"])
+        seen_during_ingest.append(_texts())
+        yield from _ingest_items("a", ["nuevo-2"])
+
+    def items():
+        for n, (cid, vec, payload) in enumerate(during()):
+            yield f"{cid}-{n}", vec, payload
+
+    reconcile.replace_source(client, "docs", "a", items(), batch_size=1, gen_ts=5)
+    assert seen_during_ingest == [["antiguo"]]  # sin confirmar: invisible
+    assert _texts() == ["antiguo", "nuevo-1", "nuevo-2"]
+    assert _texts(source="a") == ["nuevo-1", "nuevo-2"]
+
+
+def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
+    import reconcile
+
+    client = _search_env(monkeypatch)
+    reconcile.replace_source(client, "docs", "a", _ingest_items("a", ["v1"]), gen_ts=1)
+    meta = reconcile.meta_collection("docs")
+
+    class Flaky:
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        def upsert(self, collection_name, *a, **k):
+            points = k.get("points") or []
+            if collection_name == meta and points and points[0].payload.get("complete") is True:
+                raise TimeoutError("respuesta perdida")
+            return client.upsert(collection_name, *a, **k)
+
+        def retrieve(self, *a, **k):
+            raise ConnectionError("no se puede releer")
+
+    with pytest.raises(TimeoutError):
+        reconcile.replace_source(Flaky(), "docs", "a", _ingest_items("a", ["v2"]), gen_ts=2)
+    # Los puntos de v2 se conservan pero no aparecen: sin duplicados en la búsqueda.
+    assert _texts() == ["v1"]

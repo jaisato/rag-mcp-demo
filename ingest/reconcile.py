@@ -6,13 +6,14 @@ Esquema de generaciones:
 
 * Cada reingesta de un fichero (`source`) es una generación nueva: `gen` (uuid4)
   y `gen_ts` (instante de inicio). El orden total es (`gen_ts`, `gen`).
-* Los puntos se escriben en streaming por lotes acotados con `complete: false`;
-  la búsqueda (`app/mcp_tools.py`) excluye `complete == false`, así que una
-  generación sin publicar nunca es visible.
+* Los puntos se escriben en streaming por lotes acotados con `gen`/`gen_ts`.
+  La búsqueda (`app/mcp_tools.py`) solo devuelve puntos sin `gen` (anteriores a
+  este esquema) o cuya generación tiene un registro confirmado, así que una
+  generación sin confirmar nunca es visible.
 * Registro durable por (source, gen) en la colección `<colección>_sources`
   (independiente de los puntos: existe aunque el fichero no genere fragmentos).
-* Publicación: primero los puntos pasan a `complete: true` y después el registro
-  pasa a `complete: true`; ese registro es el punto de confirmación.
+* Publicación: el único punto de confirmación es el `upsert` del registro con
+  `complete: true` (con relectura si el error es ambiguo).
 * Cualquier fallo antes de confirmar borra los puntos y el registro de la propia
   generación y relanza el error; la generación anterior queda intacta.
 * Tras confirmar nunca se deshace: si ya hay una generación completa posterior,
@@ -181,7 +182,7 @@ def replace_source(
                 qm.PointStruct(
                     id=point_id(cid, gen),
                     vector=vector,
-                    payload={**payload, "gen": gen, "gen_ts": gen_ts, "complete": False},
+                    payload={**payload, "gen": gen, "gen_ts": gen_ts},
                 )
             )
             count += 1
@@ -190,14 +191,6 @@ def replace_source(
                 batch = []
         if batch:
             qdrant.upsert(collection, points=batch)
-        # Publicación: primero los puntos (complete=true) y después el registro,
-        # que es el punto de confirmación; las demás ejecuciones solo tratan como
-        # completa una generación cuyo registro dice complete=true.
-        qdrant.set_payload(
-            collection,
-            payload={"complete": True},
-            points=qm.FilterSelector(filter=qm.Filter(must=[_src(source), _gen(gen)])),
-        )
     except BaseException:
         # Antes de confirmar: se deshace la propia generación y se relanza.
         _rollback(qdrant, collection, meta, source, gen)
@@ -211,8 +204,9 @@ def replace_source(
             _rollback(qdrant, collection, meta, source, gen)
             raise
         if state is None:
-            # Estado desconocido: se prefiere un duplicado a perder datos. Los puntos
-            # se quedan; sin registro completo, la próxima ingesta los retirará.
+            # Estado desconocido: se prefiere conservar a perder datos. Los puntos se
+            # quedan pero, sin registro confirmado, la búsqueda no los muestra y la
+            # próxima ingesta los retirará.
             logger.warning(
                 "No se pudo confirmar ni verificar la generación %s de %s; se conservan sus puntos",
                 gen,

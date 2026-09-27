@@ -126,7 +126,7 @@ def test_newer_partial_that_fails_keeps_older_complete():
     with pytest.raises(RuntimeError):
         replace_source(c, "docs", "x/a.md", failing_b(), batch_size=4, gen_ts=2)
     _only_generation(c, 1, 10)
-    assert all(p.get("complete") is True for p in _payloads(c))
+    assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
 
 
 def test_equal_gen_ts_tie_leaves_exactly_one_generation():
@@ -175,38 +175,6 @@ def test_empty_newer_generation_that_completes_makes_older_run_withdraw():
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(2, True)]
 
 
-def test_publication_failure_rolls_back_own_generation():
-    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
-
-    class FailingPublish:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-        def set_payload(self, *a, **k):
-            raise RuntimeError("set_payload falla")
-
-    with pytest.raises(RuntimeError):
-        replace_source(FailingPublish(c), "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1)
-    payloads = _payloads(c)
-    assert len(payloads) == 5 and all("gen" not in p for p in payloads)
-    assert _records(c) == []
-
-
-def test_unpublished_points_are_marked_incomplete_during_ingest():
-    c = _client_with([("x/a.md", "x/a.md:1:0")])
-    seen = []
-
-    def observe():
-        seen.extend(p.get("complete") for p in _payloads(c) if "gen" in p)
-
-    replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 7, at=5, action=observe), batch_size=4, gen_ts=1)
-    assert seen and set(seen) == {False}
-    assert {p.get("complete") for p in _payloads(c)} == {True}
-
-
 class _Proxy:
     def __init__(self, inner, **overrides):
         self._inner = inner
@@ -216,17 +184,21 @@ class _Proxy:
         return self._overrides.get(name) or getattr(self._inner, name)
 
 
-def test_newer_run_failing_in_set_payload_does_not_make_older_withdraw():
-    # B (ts=2) falla al publicar sus puntos; justo antes, A (ts=1) termina entero.
-    # Como B no llegó a confirmar su registro, A no se retira.
+def test_newer_run_failing_to_commit_does_not_make_older_withdraw():
+    # B (ts=2) falla al escribir su registro de confirmación; justo antes, A (ts=1)
+    # termina entero. Como B no llegó a confirmar, A no se retira.
     c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
+    meta = meta_collection("docs")
 
-    def set_payload_then_fail(*a, **k):
-        assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
-        raise RuntimeError("set_payload falla")
+    def upsert(collection_name, *a, **k):
+        points = k.get("points") or []
+        if collection_name == meta and points and points[0].payload.get("complete") is True:
+            assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 10), batch_size=4, gen_ts=1) == 10
+            raise RuntimeError("fallo al confirmar")
+        return c.upsert(collection_name, *a, **k)
 
     with pytest.raises(RuntimeError):
-        replace_source(_Proxy(c, set_payload=set_payload_then_fail), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=2)
+        replace_source(_Proxy(c, upsert=upsert), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=2)
     _only_generation(c, 1, 10)
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
 
@@ -242,7 +214,6 @@ def test_cleanup_failure_after_commit_keeps_published_generation():
 
     assert replace_source(_Proxy(c, delete=delete), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1) == 7
     _only_generation(c, 1, 7)
-    assert {p["complete"] for p in _payloads(c)} == {True}
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
 
 
@@ -325,5 +296,5 @@ def test_keyboard_interrupt_during_applied_commit_keeps_generation_and_propagate
 
     with pytest.raises(KeyboardInterrupt):
         replace_source(_Proxy(c, upsert=upsert), "docs", "x/a.md", _items("x/a.md", 7), batch_size=4, gen_ts=1)
-    assert sum(p.get("gen_ts") == 1 and p.get("complete") is True for p in _payloads(c)) == 7
+    assert sum(p.get("gen_ts") == 1 for p in _payloads(c)) == 7
     assert [(r["gen_ts"], r["complete"]) for r in _records(c)] == [(1, True)]
