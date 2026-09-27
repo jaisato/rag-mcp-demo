@@ -1,11 +1,11 @@
-import argparse, os, uuid
+import argparse, os
 from pathlib import Path
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from sentence_transformers import SentenceTransformer
 from utils import extract_text, chunk_text
-from reconcile import purge_file, purge_legacy
+from reconcile import purge_legacy, replace_source
 
 load_dotenv("/work/.env")
 
@@ -30,27 +30,24 @@ def main():
 
     root = Path(args.input)
     paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})
-    # Los puntos ya no se identifican por path.name: elimina los que dejó el
-    # esquema antiguo para ficheros en subcarpetas, o quedarían duplicados.
-    purge_legacy(qdrant, args.collection, [x.relative_to(root).as_posix() for x in paths])
-    points = []
-    for path in paths:
+    sources = [x.relative_to(root).as_posix() for x in paths]
+    for path, source in zip(paths, sources):
         # Relative path, not path.name: two files with the same name in
         # different subfolders produced identical point ids and silently
         # overwrote each other in Qdrant.
-        source = path.relative_to(root).as_posix()
-        purge_file(qdrant, args.collection, source)
-        for page, text in extract_text(path, ocr=args.ocr):
-            for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
-                emb = model.encode(chunk, normalize_embeddings=True).tolist()
-                cid = f"{source}:{page}:{n}"
-                points.append(qm.PointStruct(id=str(uuid.uuid5(uuid.NAMESPACE_URL, cid)), vector=emb, payload={
-                    "source": source, "page": page, "chunk_id": cid, "text": chunk
-                }))
-                if len(points) >= 64:
-                    qdrant.upsert(args.collection, points=points); points=[]
-    if points:
-        qdrant.upsert(args.collection, points=points)
+        def items(path=path, source=source):
+            for page, text in extract_text(path, ocr=args.ocr):
+                for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
+                    emb = model.encode(chunk, normalize_embeddings=True).tolist()
+                    cid = f"{source}:{page}:{n}"
+                    yield cid, emb, {"source": source, "page": page, "chunk_id": cid, "text": chunk}
+
+        # Upsert primero y borrado de obsoletos después: un fallo a mitad no
+        # deja el documento sin puntos buscables.
+        replace_source(qdrant, args.collection, source, items())
+    # Solo tras ingerir todo sin errores: los puntos del esquema antiguo
+    # (source/id = path.name) de ficheros en subcarpetas quedarían duplicados.
+    purge_legacy(qdrant, args.collection, sources)
     print(f"Ingestados {len(paths)} ficheros en colección {args.collection}")
 
 if __name__ == "__main__":

@@ -2,11 +2,12 @@ import sys
 import uuid
 from pathlib import Path
 
+import pytest
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ingest"))
-from reconcile import legacy_sources, purge_file, purge_legacy
+from reconcile import legacy_sources, purge_legacy, replace_source
 
 
 def _client_with(points):
@@ -19,22 +20,40 @@ def _client_with(points):
     return c
 
 
-def _sources(c):
+def _chunk_ids(c):
     pts, _ = c.scroll("docs", limit=100, with_payload=True)
     return sorted(p.payload["chunk_id"] for p in pts)
+
+
+def _items(source, n):
+    for i in range(n):
+        cid = f"{source}:1:{i}"
+        yield cid, [0.1, 0.2], {"source": source, "chunk_id": cid}
 
 
 def test_legacy_basename_points_are_removed_on_upgrade():
     c = _client_with([("a.md", "a.md:1:0"), ("b.md", "b.md:1:0"), ("top.md", "top.md:1:0")])
     purge_legacy(c, "docs", ["x/a.md", "y/b.md", "top.md"])
-    assert _sources(c) == ["top.md:1:0"]
+    assert _chunk_ids(c) == ["top.md:1:0"]
 
 
 def test_top_level_namesake_is_not_treated_as_legacy():
     assert legacy_sources(["a.md", "x/a.md", "y/b.md"]) == ["b.md"]
 
 
-def test_purge_file_drops_stale_chunks_of_that_source_only():
+def test_replace_source_drops_stale_chunks_of_that_source_only():
     c = _client_with([("x/a.md", "x/a.md:1:0"), ("x/a.md", "x/a.md:1:5"), ("y/a.md", "y/a.md:1:0")])
-    purge_file(c, "docs", "x/a.md")
-    assert _sources(c) == ["y/a.md:1:0"]
+    assert replace_source(c, "docs", "x/a.md", _items("x/a.md", 2)) == 2
+    assert _chunk_ids(c) == ["x/a.md:1:0", "x/a.md:1:1", "y/a.md:1:0"]
+
+
+def test_failing_embedding_keeps_existing_points():
+    c = _client_with([("x/a.md", "x/a.md:1:0"), ("x/a.md", "x/a.md:1:5")])
+
+    def failing():
+        yield "x/a.md:1:0", [0.1, 0.2], {"source": "x/a.md", "chunk_id": "x/a.md:1:0"}
+        raise RuntimeError("embedding failed")
+
+    with pytest.raises(RuntimeError):
+        replace_source(c, "docs", "x/a.md", failing())
+    assert _chunk_ids(c) == ["x/a.md:1:0", "x/a.md:1:5"]
