@@ -24,6 +24,10 @@ def extract_text(path: Path, ocr: bool = False) -> list[tuple[int, str]]:
     return [(1, raw)]
 
 def chunk_text(text: str, size: int, overlap: int) -> list[str]:
+    # overlap >= size made `start` never advance: infinite loop that kept
+    # appending the same chunk until the process ran out of memory.
+    if size <= 0 or not 0 <= overlap < size:
+        raise ValueError("chunk size must be > 0 and 0 <= overlap < size")
     text = " ".join(text.split())
     if not text:
         return []

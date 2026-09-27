@@ -16,6 +16,8 @@ def main():
     p.add_argument("--overlap", type=int, default=120)
     p.add_argument("--ocr", action="store_true")
     args = p.parse_args()
+    if args.chunk <= 0 or not 0 <= args.overlap < args.chunk:
+        p.error("--chunk debe ser > 0 y 0 <= --overlap < --chunk")
 
     qdrant = QdrantClient(url=os.getenv("QDRANT_URL", "http://qdrant:6333"))
     model_id = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
@@ -25,15 +27,20 @@ def main():
     if not qdrant.collection_exists(args.collection):
         qdrant.create_collection(args.collection, vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE))
 
-    paths = [x for x in Path(args.input).glob("**/*") if x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"}]
+    root = Path(args.input)
+    paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})
     points = []
     for path in paths:
         for page, text in extract_text(path, ocr=args.ocr):
+            # Relative path, not path.name: two files with the same name in
+            # different subfolders produced identical point ids and silently
+            # overwrote each other in Qdrant.
+            source = path.relative_to(root).as_posix()
             for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
                 emb = model.encode(chunk, normalize_embeddings=True).tolist()
-                cid = f"{path.name}:{page}:{n}"
+                cid = f"{source}:{page}:{n}"
                 points.append(qm.PointStruct(id=str(uuid.uuid5(uuid.NAMESPACE_URL, cid)), vector=emb, payload={
-                    "source": path.name, "page": page, "chunk_id": cid, "text": chunk
+                    "source": source, "page": page, "chunk_id": cid, "text": chunk
                 }))
                 if len(points) >= 64:
                     qdrant.upsert(args.collection, points=points); points=[]
