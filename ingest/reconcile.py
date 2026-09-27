@@ -26,20 +26,16 @@ def replace_source(
 ) -> int:
     """Upsert de los `(chunk_id, vector, payload)` de `source` y borrado de sus puntos obsoletos.
 
-    `items` puede ser un generador que calcula los embeddings: si lanza, la
-    excepción se propaga antes de borrar nada.
+    `items` puede ser un generador que calcula los embeddings: se consume
+    entero antes de escribir, así que si lanza la colección queda intacta.
     """
-    batch: list[qm.PointStruct] = []
-    ids: list[str] = []
-    for cid, vector, payload in items:
-        pid = point_id(cid)
-        ids.append(pid)
-        batch.append(qm.PointStruct(id=pid, vector=vector, payload=payload))
-        if len(batch) >= BATCH_SIZE:
-            qdrant.upsert(collection, points=batch)
-            batch = []
-    if batch:
-        qdrant.upsert(collection, points=batch)
+    # Se materializan TODOS los puntos del fichero (extracción + embeddings)
+    # antes de la primera escritura: si algo falla a mitad, la colección no
+    # cambia (antes un lote ya escrito dejaba el documento mezclado).
+    points = [qm.PointStruct(id=point_id(cid), vector=vector, payload=payload) for cid, vector, payload in items]
+    ids = [p.id for p in points]
+    for start in range(0, len(points), BATCH_SIZE):
+        qdrant.upsert(collection, points=points[start : start + BATCH_SIZE])
     # Fragmentos que el fichero ya no genera (acortado) o con otro id.
     qdrant.delete(
         collection,

@@ -57,3 +57,23 @@ def test_failing_embedding_keeps_existing_points():
     with pytest.raises(RuntimeError):
         replace_source(c, "docs", "x/a.md", failing())
     assert _chunk_ids(c) == ["x/a.md:1:0", "x/a.md:1:5"]
+
+
+def test_failure_after_first_batch_leaves_collection_unchanged():
+    old = [("x/a.md", f"x/a.md:1:{i}") for i in range(70)]
+    c = _client_with(old)
+    before = c.retrieve("docs", ids=[str(uuid.uuid5(uuid.NAMESPACE_URL, cid)) for _, cid in old], with_vectors=True)
+
+    def failing():
+        for i in range(100):
+            if i == 80:
+                raise RuntimeError("embedding failed")
+            cid = f"x/a.md:1:{i}"
+            yield cid, [0.9, 0.1], {"source": "x/a.md", "chunk_id": cid, "text": "nuevo"}
+
+    with pytest.raises(RuntimeError):
+        replace_source(c, "docs", "x/a.md", failing())
+    after = c.retrieve("docs", ids=[p.id for p in before], with_vectors=True)
+    assert len(after) == 70
+    assert all("text" not in p.payload for p in after)
+    assert c.count("docs").count == 70
