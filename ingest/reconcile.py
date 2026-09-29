@@ -15,6 +15,9 @@ Esquema de generaciones con puntero activo por fichero (`source`):
   después solo muestra, por fichero, los puntos de `active_gen` (o los puntos
   antiguos sin `gen` si el fichero aún no tiene puntero): nunca hay dos
   generaciones visibles a la vez.
+* Una generación vacía (el fichero no produce ningún fragmento, p. ej. un PDF
+  escaneado reingerido sin `--ocr`) no se publica salvo `allow_empty=True`:
+  publicarla retiraría el contenido visible del fichero. Se omite con un aviso.
 * Un fallo antes de intentar confirmar borra los puntos y el marcador propios y
   relanza. Si la confirmación da error, se relee el puntero; si no apunta a esta
   generación, sus puntos se conservan como restos invisibles (una escritura
@@ -27,6 +30,7 @@ import logging
 import os
 import uuid
 from collections.abc import Iterable
+from itertools import chain
 from typing import Any
 
 from qdrant_client import QdrantClient
@@ -133,6 +137,22 @@ def _cleanup(qdrant: QdrantClient, collection: str, meta: str, source: str, gen:
     )
 
 
+def _skip_empty(qdrant: QdrantClient, collection: str, source: str, previous: str | None) -> None:
+    """Aviso al omitir una generación vacía, con los puntos visibles que conserva el fichero."""
+    visible = qm.Filter(must=[_src(source), _gen(previous) if previous else _no_gen()])
+    kept = qdrant.count(collection, count_filter=visible, exact=True).count
+    logger.warning(
+        "%s no produjo ningún fragmento (¿PDF escaneado sin --ocr?): no se publica la generación "
+        "vacía y se conservan sus %d puntos visibles. Con --allow-empty se publicaría y el fichero "
+        "desaparecería de las búsquedas; --reset recrea el índice desde cero.",
+        source,
+        kept,
+    )
+
+
+_END = object()
+
+
 def replace_source(
     qdrant: QdrantClient,
     collection: str,
@@ -140,11 +160,16 @@ def replace_source(
     items: Iterable[tuple[str, list[float], dict]],
     *,
     batch_size: int = BATCH_SIZE,
+    allow_empty: bool = False,
 ) -> int:
     """Sustituye los puntos de `source` por los `(chunk_id, vector, payload)` de `items`.
 
     `items` puede ser un generador que calcula los embeddings bajo demanda.
     Devuelve el número de puntos de la generación confirmada.
+
+    Si `items` no produce nada, la generación vacía solo se publica con
+    `allow_empty=True` (retira el contenido visible del fichero); si no, se omite
+    el fichero con un aviso, sin escribir nada en Qdrant, y se devuelve 0.
     """
     gen = uuid.uuid4().hex
     meta: str | None = None
@@ -154,6 +179,15 @@ def replace_source(
         meta = _ensure_meta(qdrant, collection)
         # P0: generación activa antes de empezar; la única que la limpieza borrará.
         previous = _active_gen(qdrant, meta, source)
+        # Se mira el primer elemento antes de escribir nada: una generación vacía no
+        # debe dejar ni marcador ni puntero.
+        pending_items = iter(items)
+        first = next(pending_items, _END)
+        if first is _END and not allow_empty:
+            _skip_empty(qdrant, collection, source, previous)
+            return 0
+        if first is not _END:
+            pending_items = chain((first,), pending_items)
         # Marcador pendiente ANTES de cualquier punto: la búsqueda los excluye y la
         # limpieza de otras ejecuciones no los toca.
         qdrant.upsert(
@@ -165,7 +199,7 @@ def replace_source(
             ],
         )
         batch: list[qm.PointStruct] = []
-        for cid, vector, payload in items:
+        for cid, vector, payload in pending_items:
             batch.append(qm.PointStruct(id=point_id(cid, gen), vector=vector, payload={**payload, "gen": gen}))
             count += 1
             if len(batch) >= batch_size:

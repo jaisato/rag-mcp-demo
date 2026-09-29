@@ -1,3 +1,4 @@
+import logging
 import sys
 import uuid
 from pathlib import Path
@@ -210,9 +211,32 @@ def test_failed_newer_run_leaves_committed_generation_active():
     assert _pending(c) == []
 
 
-def test_empty_generation_commit_hides_previous_content():
+def test_empty_generation_is_skipped_and_keeps_committed_content(caplog):
+    # Regresión: un PDF escaneado ingerido con --ocr y reingerido sin --ocr produce
+    # 0 fragmentos; el documento no debe desaparecer de las búsquedas.
+    c = _client_with([])
+    assert replace_source(c, "docs", "x/a.md", _items_then("x/a.md", 3, at=-1, action=None, text="ocr")) == 3
+    active = _active(c, "x/a.md")
+    with caplog.at_level(logging.WARNING):
+        assert replace_source(c, "docs", "x/a.md", iter(())) == 0
+    assert _active(c, "x/a.md") == active
+    assert {p["text"] for p in _only_active(c, "x/a.md", 3)} == {"ocr"}
+    assert _garbage(c, "x/a.md") == [] and _pending(c) == []
+    assert any("x/a.md" in r.getMessage() and "3 puntos visibles" in r.getMessage() for r in caplog.records)
+
+
+def test_empty_generation_is_skipped_and_keeps_legacy_points(caplog):
+    c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(3)])
+    with caplog.at_level(logging.WARNING):
+        assert replace_source(c, "docs", "x/a.md", iter(())) == 0
+    assert _active(c, "x/a.md") is None and _pending(c) == []
+    assert [p.get("gen") for p in _payloads(c)] == [None] * 3
+    assert "3 puntos visibles" in caplog.text
+
+
+def test_empty_generation_commit_hides_previous_content_only_when_allowed():
     c = _client_with([("x/a.md", f"x/a.md:1:{i}") for i in range(5)])
-    assert replace_source(c, "docs", "x/a.md", iter(())) == 0
+    assert replace_source(c, "docs", "x/a.md", iter(()), allow_empty=True) == 0
     assert _active(c, "x/a.md") is not None
     assert [p for p in _payloads(c) if p["source"] == "x/a.md"] == []
 

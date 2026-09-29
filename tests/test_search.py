@@ -96,6 +96,15 @@ def test_only_active_generation_visible_even_before_cleanup(monkeypatch):
     assert _texts() == ["v2"]  # pero solo la activa es visible
 
 
+def test_reingest_without_text_keeps_document_searchable(monkeypatch):
+    reconcile = _reconcile()
+    client = _search_env(monkeypatch)
+    reconcile.replace_source(client, "docs", "scan.pdf", _ingest_items("scan.pdf", ["texto ocr"]))
+    reconcile.replace_source(client, "docs", "scan.pdf", iter(()))  # p. ej. sin --ocr: 0 fragmentos
+    assert _texts() == ["texto ocr"]
+    assert _texts(source="scan.pdf") == ["texto ocr"]
+
+
 def test_unverifiable_commit_keeps_points_invisible(monkeypatch):
     reconcile = _reconcile()
     client = _search_env(monkeypatch)

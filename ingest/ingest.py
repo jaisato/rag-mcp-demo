@@ -21,6 +21,10 @@ def main():
                         "tras actualizar y con la raíz de entrada original completa (o MIGRATE_LEGACY=1).")
     p.add_argument("--reset", action="store_true",
                    help="Borra la colección (y sus registros de generación) antes de ingerir.")
+    p.add_argument("--allow-empty", action="store_true",
+                   help="Publica también las generaciones vacías (ficheros sin ningún fragmento), lo que "
+                        "retira su contenido anterior de las búsquedas. Por defecto esos ficheros se "
+                        "omiten con un aviso y conservan lo ya indexado.")
     args = p.parse_args()
     if args.chunk <= 0 or not 0 <= args.overlap < args.chunk:
         p.error("--chunk debe ser > 0 y 0 <= --overlap < --chunk")
@@ -38,6 +42,7 @@ def main():
     root = Path(args.input)
     paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})
     sources = [x.relative_to(root).as_posix() for x in paths]
+    skipped = 0
     for path, source in zip(paths, sources):
         # Relative path, not path.name: two files with the same name in
         # different subfolders produced identical point ids and silently
@@ -50,12 +55,18 @@ def main():
                     yield cid, emb, {"source": source, "page": page, "chunk_id": cid, "text": chunk}
 
         # Upsert primero y borrado de obsoletos después: un fallo a mitad no
-        # deja el documento sin puntos buscables.
-        replace_source(qdrant, args.collection, source, items())
+        # deja el documento sin puntos buscables. Un fichero sin ningún fragmento
+        # (p. ej. PDF escaneado sin --ocr) se omite con aviso salvo --allow-empty.
+        published = replace_source(qdrant, args.collection, source, items(), allow_empty=args.allow_empty)
+        if published == 0 and not args.allow_empty:
+            skipped += 1
     # Solo tras ingerir todo sin errores y solo si se pide: la purga de puntos del
     # esquema antiguo (source/id = path.name) es ambigua (ver finalize_ingest).
     finalize_ingest(qdrant, args.collection, sources, migrate_legacy=migrate_legacy_enabled(args.migrate_legacy))
-    print(f"Ingestados {len(paths)} ficheros en colección {args.collection}")
+    summary = f"Ingestados {len(paths) - skipped} ficheros en colección {args.collection}"
+    if skipped:
+        summary += f" ({skipped} sin fragmentos, omitidos; ver avisos)"
+    print(summary)
 
 if __name__ == "__main__":
     main()
