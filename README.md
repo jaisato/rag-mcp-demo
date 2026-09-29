@@ -96,6 +96,22 @@ curl -s http://localhost:8000/tool.invoke \
   -d '{"tool":"doc_search","input":{"query":"¿Qué incluye el proyecto?","k":5}}' | jq
 ```
 
+Filtro por fichero (`source`, opcional): es la ruta del fichero **relativa a
+`data/raw`**, con `/` como separador (también en subcarpetas), y la coincidencia
+es **exacta**: sin prefijos, carpetas ni comodines. Es el mismo valor que devuelve
+cada resultado en `source`, así que se puede copiar de una respuesta anterior;
+`chunk_id` sigue el formato `<source>:<página>:<n>`.
+
+```bash
+curl -s http://localhost:8000/tool.invoke \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"doc_search","input":{"query":"límites de tamaño","k":3,"source":"manuales/2024/guia.pdf"}}' | jq
+```
+
+Los índices creados con versiones anteriores guardaban solo el nombre del fichero
+(`guia.pdf`); para que el filtro y las citas usen rutas hay que reingerir
+(`make ingest-migrate` o `make reset-index`, ver [Añadir documentos](#añadir-documentos)).
+
 Contrato de salida:
 
 ```json
@@ -106,8 +122,8 @@ Contrato de salida:
         {
           "text": "fragmento",
           "score": 0.82,
-          "source": "demo_rag_mcp.md",
-          "cursor": {"page": 1, "chunk_id": "demo_rag_mcp.md:1:0"}
+          "source": "manuales/2024/guia.pdf",
+          "cursor": {"page": 3, "chunk_id": "manuales/2024/guia.pdf:3:0"}
         }
       ]
     }
