@@ -79,8 +79,13 @@ regla segura sin relojes ni operaciones atómicas de comparación. Por eso queda
 como restos en Qdrant, nunca visibles en las búsquedas, los puntos de una ingesta
 que muere a mitad (proceso matado, contenedor caído), los de una confirmación que
 no se pudo verificar y las generaciones sustituidas por ingestas concurrentes que
-no las llegaron a ver. Ocupan espacio hasta que se recrea el índice con
-`make reset-index`.
+no las llegaron a ver. Lo mismo pasa con los marcadores *pendientes* de
+`<colección>_sources` que una ingesta interrumpida o una limpieza fallida no
+llegó a retirar: ninguna ingesta posterior los completa ni los purga (son
+inofensivos para los resultados: la búsqueda los excluye, con un tope de 1000 en
+su modo de respaldo).
+Todos estos restos ocupan espacio hasta que se recrea el índice con
+`make reset-index`, la única vía de purga.
 
 OCR para PDFs escaneados:
 

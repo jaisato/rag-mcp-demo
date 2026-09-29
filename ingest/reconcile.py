@@ -248,7 +248,15 @@ def replace_source(
     try:
         _cleanup(qdrant, collection, meta, source, gen, previous)
     except Exception:
-        logger.warning("Generación %s de %s confirmada; la limpieza falló y se completará después", gen, source, exc_info=True)
+        # Ninguna ingesta posterior repite esta limpieza: lo que no se borró ahora
+        # queda como resto invisible hasta `--reset`.
+        logger.warning(
+            "Generación %s de %s confirmada; la limpieza falló: la generación anterior y el marcador "
+            "pendiente quedan como restos invisibles hasta --reset",
+            gen,
+            source,
+            exc_info=True,
+        )
     return count
 
 
