@@ -6,7 +6,10 @@
     "properties": {
       "query": {"type": "string"},
       "k": {"type": "integer", "default": 5},
-      "source": {"type": "string"}
+      "source": {
+        "type": "string",
+        "description": "Filtro opcional por fichero: ruta relativa a data/raw con '/' como separador (p. ej. 'manuales/2024/guia.pdf'). Coincidencia exacta, sin prefijos ni comodines; es el mismo valor que devuelve cada resultado en 'source'."
+      }
     },
     "required": ["query"]
   }

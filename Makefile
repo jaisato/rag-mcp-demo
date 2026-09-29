@@ -1,4 +1,4 @@
-.PHONY: up down ingest smoke ask test logs prod-build prod-up langfuse
+.PHONY: up down ingest ingest-migrate reset-index smoke ask test logs prod-build prod-up langfuse
 
 up:
 	docker compose up -d --build api qdrant prometheus grafana otel-collector
@@ -8,6 +8,12 @@ down:
 
 ingest:
 	docker compose run --rm ingest python ingest.py --input /work/data/raw --collection docs
+
+ingest-migrate:
+	docker compose run --rm ingest python ingest.py --input /work/data/raw --collection docs --migrate-legacy
+
+reset-index:
+	docker compose run --rm ingest python ingest.py --input /work/data/raw --collection docs --reset
 
 smoke:
 	curl -fsS http://localhost:8000/health

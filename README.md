@@ -55,6 +55,38 @@ cp ~/Downloads/*.pdf data/raw/
 make ingest
 ```
 
+Reingestar es seguro: cada fichero se sustituye como una generación nueva que solo
+se hace visible al confirmarse, y las anteriores se retiran después.
+
+**Tras actualizar desde una versión anterior** (ids basados en `path.name`), la
+primera ingesta debe purgar esos puntos antiguos con la raíz de entrada original
+completa; la purga es opcional porque se infiere de la entrada y sería ambigua con
+entradas parciales:
+
+```bash
+make ingest-migrate   # = ingest.py ... --migrate-legacy  (o MIGRATE_LEGACY=1)
+```
+
+Alternativa sin ambigüedad: recrear el índice desde cero.
+
+```bash
+make reset-index      # = ingest.py ... --reset
+```
+
+Limitación conocida: cada ingesta, al confirmar, solo borra la generación que
+estaba activa cuando empezó (y los puntos anteriores al esquema); es la única
+regla segura sin relojes ni operaciones atómicas de comparación. Por eso quedan
+como restos en Qdrant, nunca visibles en las búsquedas, los puntos de una ingesta
+que muere a mitad (proceso matado, contenedor caído), los de una confirmación que
+no se pudo verificar y las generaciones sustituidas por ingestas concurrentes que
+no las llegaron a ver. Lo mismo pasa con los marcadores *pendientes* de
+`<colección>_sources` que una ingesta interrumpida o una limpieza fallida no
+llegó a retirar: ninguna ingesta posterior los completa ni los purga (son
+inofensivos para los resultados: la búsqueda los excluye, con un tope de 1000 en
+su modo de respaldo).
+Todos estos restos ocupan espacio hasta que se recrea el índice con
+`make reset-index`, la única vía de purga.
+
 OCR para PDFs escaneados:
 
 ```bash
@@ -69,6 +101,22 @@ curl -s http://localhost:8000/tool.invoke \
   -d '{"tool":"doc_search","input":{"query":"¿Qué incluye el proyecto?","k":5}}' | jq
 ```
 
+Filtro por fichero (`source`, opcional): es la ruta del fichero **relativa a
+`data/raw`**, con `/` como separador (también en subcarpetas), y la coincidencia
+es **exacta**: sin prefijos, carpetas ni comodines. Es el mismo valor que devuelve
+cada resultado en `source`, así que se puede copiar de una respuesta anterior;
+`chunk_id` sigue el formato `<source>:<página>:<n>`.
+
+```bash
+curl -s http://localhost:8000/tool.invoke \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"doc_search","input":{"query":"límites de tamaño","k":3,"source":"manuales/2024/guia.pdf"}}' | jq
+```
+
+Los índices creados con versiones anteriores guardaban solo el nombre del fichero
+(`guia.pdf`); para que el filtro y las citas usen rutas hay que reingerir
+(`make ingest-migrate` o `make reset-index`, ver [Añadir documentos](#añadir-documentos)).
+
 Contrato de salida:
 
 ```json
@@ -79,8 +127,8 @@ Contrato de salida:
         {
           "text": "fragmento",
           "score": 0.82,
-          "source": "demo_rag_mcp.md",
-          "cursor": {"page": 1, "chunk_id": "demo_rag_mcp.md:1:0"}
+          "source": "manuales/2024/guia.pdf",
+          "cursor": {"page": 3, "chunk_id": "manuales/2024/guia.pdf:3:0"}
         }
       ]
     }

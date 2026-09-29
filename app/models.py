@@ -6,7 +6,7 @@ class ToolInvokeRequest(BaseModel):
     input: dict[str, Any]
 
 class AskRequest(BaseModel):
-    question: str = Field(min_length=3)
+    question: str = Field(min_length=3, max_length=4000)
     k: int = Field(default=5, ge=1, le=100)
 
 class Citation(BaseModel):
@@ -30,6 +30,6 @@ class AskResponse(BaseModel):
 
 class DocumentSearchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    query: str = Field(min_length=1)
+    query: str = Field(min_length=1, max_length=4000)
     k: int = Field(default=5, ge=1, le=100)
     source: str | None = None
