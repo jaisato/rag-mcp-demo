@@ -37,6 +37,10 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
 BATCH_SIZE = 64
+#: Campos de payload con índice `keyword`: los usan los filtros de la ingesta
+#: (`source`/`gen` al contar y limpiar) y de la búsqueda (`kind` en los metadatos).
+POINT_INDEXES = ("source", "gen")
+META_INDEXES = ("kind",)
 logger = logging.getLogger(__name__)
 
 
@@ -67,6 +71,22 @@ def _ensure_meta(qdrant: QdrantClient, collection: str) -> str:
             if not qdrant.collection_exists(meta):
                 raise
     return meta
+
+
+def ensure_indexes(qdrant: QdrantClient, collection: str) -> None:
+    """Crea los índices `keyword` de la colección de puntos y de la de metadatos.
+
+    Idempotente: Qdrant acepta volver a crear un índice igual, así que sirve
+    también para índices ya existentes o para colecciones de versiones anteriores.
+    Un fallo solo se registra: los filtros funcionan sin índice, solo más despacio.
+    """
+    meta = _ensure_meta(qdrant, collection)
+    for name, fields in ((collection, POINT_INDEXES), (meta, META_INDEXES)):
+        for field in fields:
+            try:
+                qdrant.create_payload_index(name, field_name=field, field_schema=qm.PayloadSchemaType.KEYWORD)
+            except Exception:
+                logger.warning("No se pudo crear el índice keyword %s.%s", name, field, exc_info=True)
 
 
 def _src(source: str) -> qm.FieldCondition:

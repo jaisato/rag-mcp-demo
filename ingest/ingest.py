@@ -5,7 +5,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from sentence_transformers import SentenceTransformer
 from utils import extract_text, chunk_text
-from reconcile import finalize_ingest, migrate_legacy_enabled, replace_source, reset_collection
+from reconcile import ensure_indexes, finalize_ingest, migrate_legacy_enabled, replace_source, reset_collection
 
 load_dotenv("/work/.env")
 
@@ -38,6 +38,9 @@ def main():
         reset_collection(qdrant, args.collection)
     if not qdrant.collection_exists(args.collection):
         qdrant.create_collection(args.collection, vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE))
+    # Índices keyword para los filtros por `source`/`gen` (puntos) y `kind` (metadatos);
+    # idempotente, también completa colecciones creadas por versiones anteriores.
+    ensure_indexes(qdrant, args.collection)
 
     root = Path(args.input)
     paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})

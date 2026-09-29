@@ -377,6 +377,32 @@ def test_legacy_purge_is_opt_in():
     assert migrate_legacy_enabled(False, env={"MIGRATE_LEGACY": "1"}) is True
 
 
+@pytest.mark.filterwarnings("ignore:Payload indexes have no effect in the local Qdrant")
+def test_ensure_indexes_is_idempotent_and_creates_meta_collection():
+    from reconcile import ensure_indexes
+
+    c = _client_with([])
+    ensure_indexes(c, "docs")
+    ensure_indexes(c, "docs")  # volver a crear los mismos índices no es un error
+    assert c.collection_exists(meta_collection("docs"))
+    assert replace_source(c, "docs", "a.md", _items("a.md", 2)) == 2
+    _only_active(c, "a.md", 2)
+
+
+def test_ensure_indexes_failure_is_logged_not_raised(caplog):
+    from reconcile import ensure_indexes
+
+    c = _client_with([])
+
+    def create_payload_index(*a, **k):
+        raise RuntimeError("sin permisos")
+
+    with caplog.at_level(logging.WARNING):
+        ensure_indexes(_Proxy(c, create_payload_index=create_payload_index), "docs")
+    assert caplog.text.count("No se pudo crear el índice keyword") == 3
+    assert c.collection_exists(meta_collection("docs"))
+
+
 def test_reset_collection_drops_documents_and_records():
     from reconcile import reset_collection
 
