@@ -1,11 +1,20 @@
-import argparse, os
+import argparse
+import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 from sentence_transformers import SentenceTransformer
-from utils import extract_text, chunk_text
-from reconcile import ensure_indexes, finalize_ingest, migrate_legacy_enabled, replace_source, reset_collection
+
+from reconcile import (
+    ensure_indexes,
+    finalize_ingest,
+    migrate_legacy_enabled,
+    replace_source,
+    reset_collection,
+)
+from utils import chunk_text, extract_text
 
 load_dotenv("/work/.env")
 

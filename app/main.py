@@ -1,9 +1,10 @@
 from fastapi import FastAPI, HTTPException
-from models import ToolInvokeRequest, AskRequest, AskResponse, DocumentSearchInput
 from pydantic import ValidationError
-from mcp_tools import doc_search
+
 from agent import answer
-from observability import setup_otel, metrics_response, REQUESTS, SEARCH_LATENCY
+from mcp_tools import doc_search
+from models import AskRequest, AskResponse, DocumentSearchInput, ToolInvokeRequest
+from observability import REQUESTS, SEARCH_LATENCY, metrics_response, setup_otel
 
 app = FastAPI(title="RAG MCP Demo", version="1.0.0")
 setup_otel(app)
