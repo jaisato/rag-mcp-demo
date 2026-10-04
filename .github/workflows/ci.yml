@@ -1,3 +1,6 @@
+# CI: ruff y pytest los ejecuta el workflow reutilizable python-ci de
+# jaisato/.github; aquí solo quedan las entradas que diferencian a este
+# repositorio y la comprobación propia (byte-compile) que el reutilizable no cubre.
 name: ci
 
 on:
@@ -8,28 +11,35 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  python:
+    name: Python
+    uses: jaisato/.github/.github/workflows/python-ci.yml@main
+    with:
+      python-versions: '["3.11"]'
+      # Las mismas dependencias que antes (todos los requirements*.txt del repo:
+      # app + ingest, con torch CPU desde el índice de PyTorch). pytest y ruff los
+      # instala el reutilizable al no venir en los requirements.
+      install-command: pip install -r app/requirements.txt -r ingest/requirements.txt
+      # ruff sigue siendo informativo, como el `continue-on-error: true` anterior: el
+      # reutilizable no permite omitir el job de lint, así que se le pasa --exit-zero
+      # (imprime los avisos sin fallar). Cuando la baseline esté limpia, basta con
+      # dejar `ruff-paths: .` para que el lint pase a ser bloqueante.
+      ruff-paths: "--exit-zero ."
+      # ruff format --check no formaba parte del CI anterior.
+      ruff-format: false
+      extra-test-args: -q
+
+  byte-compile:
+    name: Byte-compile
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: "**/requirements*.txt"
-      - name: Install dependencies (app + ingest requirements)
-        run: |
-          python -m pip install --upgrade pip
-          while IFS= read -r -d '' f; do
-            echo "== pip install -r $f"
-            pip install -r "$f"
-          done < <(find . -name 'requirements*.txt' -not -path './.git/*' -print0)
-          pip install ruff pytest
-      - name: Lint (ruff)
-        # Informational on the first runs; remove continue-on-error once the baseline is clean.
-        continue-on-error: true
-        run: ruff check .
-      - name: Byte-compile
+
+      - name: python -m compileall
         run: python -m compileall -q .
-      - name: Tests
-        run: python -m pytest -q
