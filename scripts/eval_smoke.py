@@ -1,4 +1,6 @@
-import json, sys, urllib.request
+import json
+import urllib.request
+
 payload = {"tool":"doc_search","input":{"query":"funcionalidades RAG MCP", "k":3}}
 req = urllib.request.Request("http://localhost:8000/tool.invoke", data=json.dumps(payload).encode(), headers={"Content-Type":"application/json"})
 with urllib.request.urlopen(req) as r:

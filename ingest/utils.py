@@ -1,9 +1,11 @@
 from pathlib import Path
-from pypdf import PdfReader
+
+import pytesseract
 from bs4 import BeautifulSoup
 from markdownify import markdownify as md
-import pytesseract
 from pdf2image import convert_from_path
+from pypdf import PdfReader
+
 
 def extract_text(path: Path, ocr: bool = False) -> list[tuple[int, str]]:
     suffix = path.suffix.lower()

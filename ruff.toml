@@ -1,0 +1,10 @@
+# Configuración de ruff (la ejecuta el job de lint del CI compartido con las
+# reglas por defecto).
+#
+# app/ e ingest/ se ejecutan desde su propio directorio (`uvicorn main:app`,
+# `python ingest.py`) y sus módulos se importan entre sí como módulos de primer
+# nivel (`from models import ...`, `from utils import ...`). Declararlos como
+# raíces de código hace que isort los agrupe como código propio y no como
+# dependencias de terceros (y que el directorio observability/ de la raíz, que
+# solo tiene configuración de Grafana y Prometheus, no cuente como paquete).
+src = ["app", "ingest"]

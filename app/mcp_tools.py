@@ -26,7 +26,7 @@ def reranker() -> CrossEncoder | None:
         from sentence_transformers import CrossEncoder
 
         return CrossEncoder(settings.reranker_model)
-    except Exception:
+    except Exception:  # noqa: BLE001  # reranker opcional: si no carga (descarga, torch...), se busca sin reordenar
         return None
 
 @lru_cache(maxsize=1)

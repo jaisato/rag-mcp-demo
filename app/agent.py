@@ -1,6 +1,8 @@
 from collections import OrderedDict
-from models import Citation
+
 from mcp_tools import doc_search
+from models import Citation
+
 
 def _compact(text: str, max_chars: int = 900) -> str:
     text = " ".join(text.split())

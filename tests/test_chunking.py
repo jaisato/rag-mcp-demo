@@ -8,7 +8,7 @@ import pytest
 _SRC = (Path(__file__).resolve().parents[1] / "ingest" / "utils.py").read_text(encoding="utf-8")
 _FN = next(n for n in ast.parse(_SRC).body if isinstance(n, ast.FunctionDef) and n.name == "chunk_text")
 _ns: dict = {}
-exec(compile(ast.Module(body=[_FN], type_ignores=[]), "utils.py", "exec"), _ns)
+exec(compile(ast.Module(body=[_FN], type_ignores=[]), "utils.py", "exec"), _ns)  # noqa: S102  # carga solo chunk_text del código del repo
 chunk_text = _ns["chunk_text"]
 
 
