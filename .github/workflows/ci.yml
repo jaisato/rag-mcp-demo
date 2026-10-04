@@ -17,14 +17,15 @@ jobs:
     with:
       python-versions: '["3.11"]'
       # Las mismas dependencias que antes (todos los requirements*.txt del repo:
-      # app + ingest, con torch CPU desde el índice de PyTorch). pytest y ruff los
-      # instala el reutilizable al no venir en los requirements.
-      install-command: pip install -r app/requirements.txt -r ingest/requirements.txt
-      # ruff sigue siendo informativo, como el `continue-on-error: true` anterior: el
-      # reutilizable no permite omitir el job de lint, así que se le pasa --exit-zero
-      # (imprime los avisos sin fallar). Cuando la baseline esté limpia, basta con
-      # dejar `ruff-paths: .` para que el lint pase a ser bloqueante.
-      ruff-paths: "--exit-zero ."
+      # app + ingest, con torch CPU desde el índice de PyTorch). pytest lo instala
+      # el reutilizable al no venir en los requirements. ruff va fijado porque el
+      # lint es bloqueante: una versión nueva con reglas nuevas no debe romper el
+      # CI por sorpresa.
+      install-command: pip install -r app/requirements.txt -r ingest/requirements.txt ruff==0.16.10
+      # Lint bloqueante con las reglas por defecto de ruff (ruff.toml solo declara
+      # app/ e ingest/ como raíces de código). Las excepciones son dos `# noqa`
+      # con su motivo: BLE001 en app/mcp_tools.py y S102 en tests/test_chunking.py.
+      ruff-paths: .
       # ruff format --check no formaba parte del CI anterior.
       ruff-format: false
       extra-test-args: -q
