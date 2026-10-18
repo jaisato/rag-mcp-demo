@@ -12,7 +12,7 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
   nginx:
-    image: nginx:1.27-alpine
+    image: nginx:1.28-alpine
     restart: unless-stopped
     ports: ["80:80"]
     volumes:
