@@ -16,22 +16,36 @@ def _compact(text: str, max_chars: int = 900) -> str:
 
 
 @lru_cache(maxsize=1)
-def _hf_generator(model_id: str) -> Any:
-    from transformers import pipeline
+def _hf_seq2seq(model_id: str) -> tuple[Any, Any]:
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-    return pipeline("text2text-generation", model=model_id)
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    model = AutoModelForSeq2SeqLM.from_pretrained(model_id)
+    return tokenizer, model
+
+
+def _generate_hf(model_id: str, prompt: str, max_new_tokens: int = 180) -> str:
+    tokenizer, model = _hf_seq2seq(model_id)
+    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=512)
+    output_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
+    return str(tokenizer.decode(output_ids[0], skip_special_tokens=True)).strip()
+
+
+@lru_cache(maxsize=1)
+def _langfuse_client(public_key: str, secret_key: str, host: str) -> Any:
+    from langfuse import Langfuse
+
+    return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
 
 
 def _record_langfuse_trace(question: str, k: int, final_answer: str, citations_count: int) -> None:
     if not settings.enable_langfuse or not settings.langfuse_public_key or not settings.langfuse_secret_key:
         return
     try:
-        from langfuse import Langfuse
-
-        client = Langfuse(
-            public_key=settings.langfuse_public_key,
-            secret_key=settings.langfuse_secret_key,
-            host=settings.langfuse_host,
+        client = _langfuse_client(
+            settings.langfuse_public_key,
+            settings.langfuse_secret_key,
+            settings.langfuse_host,
         )
         client.trace(
             name="rag_ask",
@@ -63,13 +77,10 @@ def answer(question: str, k: int = 5) -> dict:
     final: str | None = None
     if settings.llm_provider.lower() == "hf":
         try:
-            gen = _hf_generator(settings.hf_model_id)
             prompt = f"Responde en español usando solo este contexto:\n{body}\n\nPregunta: {question}\nRespuesta:"
-            out = gen(prompt, max_new_tokens=180)
-            if isinstance(out, list) and out and isinstance(out[0], dict):
-                generated = str(out[0].get("generated_text", "")).strip()
-                if generated:
-                    final = f"{generated}\n\nFuentes:\n{body}"
+            generated = _generate_hf(settings.hf_model_id, prompt, max_new_tokens=180)
+            if generated:
+                final = f"{generated}\n\nFuentes:\n{body}"
         except Exception:  # noqa: BLE001 - si el modelo HF no está disponible en local, cae al modo extractivo
             final = None
 

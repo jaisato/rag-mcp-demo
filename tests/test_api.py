@@ -58,7 +58,7 @@ def test_agent_supports_hf_provider_when_configured(monkeypatch):
         },
     )
     monkeypatch.setattr(agent.settings, "llm_provider", "hf")
-    monkeypatch.setattr(agent, "_hf_generator", lambda model_id: (lambda prompt, max_new_tokens=180: [{"generated_text": "Síntesis generativa HF."}]))
+    monkeypatch.setattr(agent, "_generate_hf", lambda model_id, prompt, max_new_tokens=180: "Síntesis generativa HF.")
     res = agent.answer("¿Qué dice el manual?", k=1)
     assert "Síntesis generativa HF." in res["answer"]
     assert res["citations"][0]["source"] == "manual.pdf"
