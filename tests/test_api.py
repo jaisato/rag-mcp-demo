@@ -24,3 +24,41 @@ def test_invalid_search_inputs_are_rejected_before_model_loading():
 def test_ask_rejects_invalid_retrieval_limits():
     for k in [0, -1, 101]:
         assert client.post("/ask", json={"question": "hello", "k": k}).status_code == 422
+
+
+def test_fastmcp_server_exposes_doc_search_and_ask_rag(monkeypatch):
+    import asyncio
+
+    import mcp_server
+
+    monkeypatch.setattr(
+        mcp_server,
+        "doc_search",
+        lambda query, k=5, source=None: {
+            "items": [{"text": f"Fragmento sobre {query}", "score": 0.9, "source": "doc.md", "cursor": {"page": 1, "chunk_id": "c1"}}]
+        },
+    )
+    tools = asyncio.run(mcp_server.mcp.list_tools())
+    names = {t.name for t in tools}
+    assert {"doc_search", "ask_rag"} <= names
+
+    res = asyncio.run(mcp_server.mcp.call_tool("doc_search", {"query": "arquitectura", "k": 2}))
+    content = res[0] if isinstance(res, tuple) else res
+    assert content and "Fragmento sobre arquitectura" in content[0].text
+
+
+def test_agent_supports_hf_provider_when_configured(monkeypatch):
+    import agent
+
+    monkeypatch.setattr(
+        agent,
+        "doc_search",
+        lambda query, k=5: {
+            "items": [{"text": "Evidencia verificada", "score": 0.95, "source": "manual.pdf", "cursor": {"page": 2, "chunk_id": "c2"}}]
+        },
+    )
+    monkeypatch.setattr(agent.settings, "llm_provider", "hf")
+    monkeypatch.setattr(agent, "_hf_generator", lambda model_id: (lambda prompt, max_new_tokens=180: [{"generated_text": "Síntesis generativa HF."}]))
+    res = agent.answer("¿Qué dice el manual?", k=1)
+    assert "Síntesis generativa HF." in res["answer"]
+    assert res["citations"][0]["source"] == "manual.pdf"
