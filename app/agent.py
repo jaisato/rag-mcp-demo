@@ -81,7 +81,10 @@ def answer(question: str, k: int = 5) -> dict:
             generated = _generate_hf(settings.hf_model_id, prompt, max_new_tokens=180)
             if generated:
                 final = f"{generated}\n\nFuentes:\n{body}"
-        except Exception:  # noqa: BLE001 - si el modelo HF no está disponible en local, cae al modo extractivo
+        except Exception:  # si el modelo HF no está disponible en local, cae al modo extractivo
+            # Sin traza, un LLM_PROVIDER=hf mal configurado (modelo inexistente, sin
+            # red, OOM) pasaba desapercibido: /ask respondía en extractivo sin aviso.
+            logger.warning("HF generation failed (model=%s); falling back to extractive answer", settings.hf_model_id, exc_info=True)
             final = None
 
     if final is None:
