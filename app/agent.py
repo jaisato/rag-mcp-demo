@@ -1,12 +1,60 @@
+import logging
 from collections import OrderedDict
+from functools import lru_cache
+from typing import Any
 
 from mcp_tools import doc_search
 from models import Citation
+from settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _compact(text: str, max_chars: int = 900) -> str:
     text = " ".join(text.split())
     return text[:max_chars].rstrip() + ("..." if len(text) > max_chars else "")
+
+
+@lru_cache(maxsize=1)
+def _hf_seq2seq(model_id: str) -> tuple[Any, Any]:
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    model = AutoModelForSeq2SeqLM.from_pretrained(model_id)
+    return tokenizer, model
+
+
+def _generate_hf(model_id: str, prompt: str, max_new_tokens: int = 180) -> str:
+    tokenizer, model = _hf_seq2seq(model_id)
+    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=512)
+    output_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
+    return str(tokenizer.decode(output_ids[0], skip_special_tokens=True)).strip()
+
+
+@lru_cache(maxsize=1)
+def _langfuse_client(public_key: str, secret_key: str, host: str) -> Any:
+    from langfuse import Langfuse
+
+    return Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+
+
+def _record_langfuse_trace(question: str, k: int, final_answer: str, citations_count: int) -> None:
+    if not settings.enable_langfuse or not settings.langfuse_public_key or not settings.langfuse_secret_key:
+        return
+    try:
+        client = _langfuse_client(
+            settings.langfuse_public_key,
+            settings.langfuse_secret_key,
+            settings.langfuse_host,
+        )
+        client.trace(
+            name="rag_ask",
+            input={"question_length": len(question), "k": k},
+            output={"answer_length": len(final_answer), "citations_count": citations_count},
+        )
+    except Exception as exc:  # noqa: BLE001 - la telemetría de Langfuse es opcional y nunca debe tumbar /ask
+        logger.debug("Langfuse trace skipped: %s", exc)
+
 
 def answer(question: str, k: int = 5) -> dict:
     result = doc_search(question, k=k)
@@ -25,12 +73,25 @@ def answer(question: str, k: int = 5) -> dict:
         ref = f"[{source} p.{page}]" if page else f"[{source}]"
         fragments.append(f"{i}. {_compact(it['text'])} {ref}")
 
-    # Agente extractivo por defecto: robusto, local y sin alucinaciones.
     body = "\n".join(fragments)
-    final = (
-        "Respuesta basada exclusivamente en los fragmentos recuperados:\n\n"
-        f"{body}\n\n"
-        "Conclusión: revisa las citas anteriores para validar el contexto exacto. "
-        "Si necesitas una respuesta más generativa, activa LLM_PROVIDER=hf en .env."
-    )
-    return {"answer": final, "citations": list(citations.values()), "items": items}
+    final: str | None = None
+    if settings.llm_provider.lower() == "hf":
+        try:
+            prompt = f"Responde en español usando solo este contexto:\n{body}\n\nPregunta: {question}\nRespuesta:"
+            generated = _generate_hf(settings.hf_model_id, prompt, max_new_tokens=180)
+            if generated:
+                final = f"{generated}\n\nFuentes:\n{body}"
+        except Exception:  # noqa: BLE001 - si el modelo HF no está disponible en local, cae al modo extractivo
+            final = None
+
+    if final is None:
+        # Agente extractivo por defecto: robusto, local y sin alucinaciones.
+        final = (
+            "Respuesta basada exclusivamente en los fragmentos recuperados:\n\n"
+            f"{body}\n\n"
+            "Conclusión: revisa las citas anteriores para validar el contexto exacto. "
+            "Si necesitas una respuesta más generativa, activa LLM_PROVIDER=hf en .env."
+        )
+    citations_list = list(citations.values())
+    _record_langfuse_trace(question, k, final, len(citations_list))
+    return {"answer": final, "citations": citations_list, "items": items}

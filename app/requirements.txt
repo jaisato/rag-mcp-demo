@@ -19,3 +19,4 @@ opentelemetry-instrumentation-requests==0.57b0
 langfuse==2.60.9
 python-dotenv==1.2.2
 httpx==0.28.1
+mcp==1.30.0
