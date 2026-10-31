@@ -1,7 +1,7 @@
 # CPU-only torch: a per-line --index-url is silently ignored by pip (it would pull the
 # multi-GB CUDA build from PyPI); the "+cpu" local version only exists on this index.
 --extra-index-url https://download.pytorch.org/whl/cpu
-pypdf==6.21.2
+pypdf==6.21.4
 qdrant-client==1.15.1
 sentence-transformers==5.7.0
 torch==2.13.0+cpu
