@@ -62,3 +62,33 @@ def test_agent_supports_hf_provider_when_configured(monkeypatch):
     res = agent.answer("¿Qué dice el manual?", k=1)
     assert "Síntesis generativa HF." in res["answer"]
     assert res["citations"][0]["source"] == "manual.pdf"
+
+
+def test_vector_store_errors_are_503_without_internal_details(monkeypatch):
+    from httpx import Headers
+    from qdrant_client.http.exceptions import (
+        ResponseHandlingException,
+        UnexpectedResponse,
+    )
+
+    import main
+
+    def down(**_kwargs):
+        raise ResponseHandlingException(ConnectionError("[Errno 111] Connection refused: http://qdrant:6333"))
+
+    def missing_collection(**_kwargs):
+        raise UnexpectedResponse(404, "Not Found", b'{"status":{"error":"Collection `docs` doesn\'t exist!"}}', Headers())
+
+    local = TestClient(main.app, raise_server_exceptions=False)
+    for failure in (down, missing_collection):
+        monkeypatch.setattr(main, "doc_search", failure)
+        r = local.post("/tool.invoke", json={"tool": "doc_search", "input": {"query": "hola"}})
+        assert r.status_code == 503
+        assert r.json() == {"detail": "Vector store unavailable"}
+        assert "qdrant" not in r.text
+
+    import agent
+
+    monkeypatch.setattr(agent, "doc_search", lambda question, k=5: down())
+    r = local.post("/ask", json={"question": "hola mundo"})
+    assert r.status_code == 503
