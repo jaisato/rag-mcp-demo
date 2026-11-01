@@ -44,7 +44,7 @@ Servicios:
 - API: http://localhost:8000/docs
 - Qdrant: http://localhost:6333/dashboard
 - Prometheus: http://localhost:9090
-- Grafana: http://localhost:3000 `admin/admin`
+- Grafana: http://localhost:3000 `admin/admin` (cambia la contraseña con `GRAFANA_ADMIN_PASSWORD` en `.env`)
 
 ## Añadir documentos
 

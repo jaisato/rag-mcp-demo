@@ -1,7 +1,11 @@
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # `class Config` está obsoleto desde pydantic 2.0 (aviso en cada arranque y
+    # se elimina en la 3.0).
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     app_env: str = "local"
     log_level: str = "INFO"
     qdrant_url: str = "http://qdrant:6333"
@@ -17,9 +21,5 @@ class Settings(BaseSettings):
     otel_service_name: str = "rag-mcp-api"
     llm_provider: str = "extractive"
     hf_model_id: str = "google/flan-t5-base"
-
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
 
 settings = Settings()

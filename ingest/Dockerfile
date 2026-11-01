@@ -5,3 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr p
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 COPY . .
+# Usuario sin privilegios (uid 1000, el habitual del host con el bind mount
+# .:/work). Con home propia: sentence-transformers descarga los modelos a
+# ~/.cache/huggingface.
+RUN useradd --create-home --uid 1000 app
+USER app
