@@ -1,7 +1,10 @@
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from httpx import Headers
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from main import app
@@ -92,3 +95,32 @@ def test_vector_store_errors_are_503_without_internal_details(monkeypatch):
     monkeypatch.setattr(agent, "doc_search", lambda question, k=5: down())
     r = local.post("/ask", json={"question": "hola mundo"})
     assert r.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: ResponseHandlingException(ConnectionError("[Errno 111] Connection refused: http://qdrant:6333")),
+        lambda: UnexpectedResponse(404, "Not Found", b'{"status":{"error":"Collection `docs` doesn\'t exist!"}}', Headers()),
+    ],
+)
+def test_fastmcp_tools_hide_vector_store_details(monkeypatch, failure):
+    import asyncio
+
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    import agent
+    import mcp_server
+
+    def down(*_args, **_kwargs):
+        raise failure()
+
+    # Las tools MCP no pasan por el exception handler HTTP: el ToolError llevaba
+    # la URL interna de Qdrant.
+    monkeypatch.setattr(mcp_server, "doc_search", down)
+    monkeypatch.setattr(agent, "doc_search", down)
+    for tool, arguments in (("doc_search", {"query": "hola"}), ("ask_rag", {"question": "hola mundo"})):
+        with pytest.raises(ToolError) as info:
+            asyncio.run(mcp_server.mcp.call_tool(tool, arguments))
+        assert str(info.value).endswith(mcp_server.VECTOR_STORE_UNAVAILABLE)
+        assert "qdrant" not in str(info.value)
