@@ -124,3 +124,42 @@ def test_fastmcp_tools_hide_vector_store_details(monkeypatch, failure):
             asyncio.run(mcp_server.mcp.call_tool(tool, arguments))
         assert str(info.value).endswith(mcp_server.VECTOR_STORE_UNAVAILABLE)
         assert "qdrant" not in str(info.value)
+
+
+def test_otlp_exporter_is_not_forced_insecure_and_can_be_disabled(monkeypatch):
+    import observability
+
+    captured = {}
+
+    class FakeExporter:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(observability, "OTLPSpanExporter", FakeExporter)
+    monkeypatch.delenv("OTEL_TRACES_EXPORTER", raising=False)
+    assert isinstance(observability.build_span_exporter(), FakeExporter)
+    # Antes insecure=True: un endpoint sin esquema salía en claro en vez de con TLS.
+    assert "insecure" not in captured
+    monkeypatch.setenv("OTEL_TRACES_EXPORTER", "none")
+    assert observability.build_span_exporter() is None
+
+
+def test_scheme_less_otlp_endpoint_uses_tls(monkeypatch):
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+
+    import observability
+
+    monkeypatch.delenv("OTEL_TRACES_EXPORTER", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_INSECURE", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_INSECURE", raising=False)
+    monkeypatch.setattr(observability.settings, "otel_exporter_otlp_endpoint", "collector.example.com:4317")
+    exporter = observability.build_span_exporter()
+    try:
+        assert isinstance(exporter, OTLPSpanExporter) and exporter._insecure is False
+    finally:
+        exporter.shutdown()
+
+
+def test_prod_compose_disables_trace_export_by_default():
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    assert "OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-none}" in compose

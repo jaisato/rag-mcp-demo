@@ -2,6 +2,11 @@ services:
   api:
     build: ./app
     env_file: .env
+    environment:
+      # Este compose no levanta otel-collector: sin esto, cada lote de spans
+      # fallaba (y se reintentaba) contra el OTEL_EXPORTER_OTLP_ENDPOINT de
+      # .env.example. Define OTEL_TRACES_EXPORTER=otlp si apuntas a un collector.
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-none}
     restart: unless-stopped
     expose: ["8000"]
     depends_on: [qdrant]
