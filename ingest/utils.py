@@ -35,13 +35,17 @@ def decode_text(raw: bytes) -> str:
 
     Un UTF-8 con algún byte suelto inválido sigue leyéndose como UTF-8 (solo ese
     byte se sustituye): pasa a Windows-1252 cuando los caracteres no ASCII
-    válidos no superan a los inválidos, es decir, cuando no parece UTF-8.
+    válidos no superan a los inválidos, es decir, cuando no parece UTF-8. Con el
+    BOM de UTF-8 al principio no se aplica esa cuenta: la marca declara el fichero
+    como UTF-8 y solo se sustituyen los bytes inválidos.
     """
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
     as_utf8 = raw.decode("utf-8-sig", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return as_utf8
     invalid = as_utf8.count("\ufffd")
     valid_non_ascii = sum(1 for ch in as_utf8 if ord(ch) > 127) - invalid
     if valid_non_ascii > invalid:

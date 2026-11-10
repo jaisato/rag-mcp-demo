@@ -36,3 +36,10 @@ def test_decode_text_keeps_accents_from_windows_1252_files():
     # Un UTF-8 con un byte suelto inválido no se reinterpreta entero como cp1252.
     roto = texto.encode("utf-8") + b" \xff fin"
     assert decode_text(roto) == texto + " \ufffd fin"
+
+
+def test_decode_text_trusts_the_utf8_bom_despite_an_invalid_byte():
+    texto = "El año empieza en enero."
+    # Con tantos bytes inválidos como caracteres no ASCII válidos caía a cp1252 pese
+    # al BOM: "ï»¿El aÃ±o empieza en enero.ÿ" (mojibake y el BOM a la vista).
+    assert decode_text(b"\xef\xbb\xbf" + texto.encode("utf-8") + b"\xff") == texto + "\ufffd"
