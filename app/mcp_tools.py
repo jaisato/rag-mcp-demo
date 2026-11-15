@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import uuid
-from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from qdrant_client import QdrantClient
@@ -9,16 +8,17 @@ from qdrant_client.http import models as qm
 
 if TYPE_CHECKING:
     from sentence_transformers import CrossEncoder, SentenceTransformer
+from loading import load_once
 from settings import settings
 
 
-@lru_cache(maxsize=1)
+@load_once
 def embedder() -> SentenceTransformer:
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(settings.embedding_model)
 
-@lru_cache(maxsize=1)
+@load_once
 def reranker() -> CrossEncoder | None:
     if not settings.enable_reranker:
         return None
@@ -29,7 +29,7 @@ def reranker() -> CrossEncoder | None:
     except Exception:  # noqa: BLE001  # reranker opcional: si no carga (descarga, torch...), se busca sin reordenar
         return None
 
-@lru_cache(maxsize=1)
+@load_once
 def qdrant() -> QdrantClient:
     return QdrantClient(url=settings.qdrant_url)
 

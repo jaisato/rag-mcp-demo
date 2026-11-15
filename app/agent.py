@@ -3,6 +3,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from typing import Any
 
+from loading import load_once
 from mcp_tools import doc_search
 from models import Citation
 from settings import settings
@@ -15,7 +16,7 @@ def _compact(text: str, max_chars: int = 900) -> str:
     return text[:max_chars].rstrip() + ("..." if len(text) > max_chars else "")
 
 
-@lru_cache(maxsize=1)
+@load_once
 def _hf_seq2seq(model_id: str) -> tuple[Any, Any]:
     from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
