@@ -1,13 +1,13 @@
 # CPU-only torch: the "+cpu" local version only exists on the PyTorch index, so pip
 # cannot fall back to the multi-GB CUDA build from PyPI (a per-line --index-url is ignored).
 --extra-index-url https://download.pytorch.org/whl/cpu
-fastapi==0.162.0
+fastapi==0.162.7
 uvicorn[standard]==0.54.0
-pydantic==2.14.2
-pydantic-settings==2.16.2
+pydantic==2.14.3
+pydantic-settings==2.16.3
 qdrant-client==1.15.1
 sentence-transformers==5.7.0
-transformers==5.10.1
+transformers==5.10.4
 torch==2.13.0+cpu
 numpy==2.2.6
 prometheus-client==0.26.0
