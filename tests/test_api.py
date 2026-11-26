@@ -163,3 +163,40 @@ def test_scheme_less_otlp_endpoint_uses_tls(monkeypatch):
 def test_prod_compose_disables_trace_export_by_default():
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.prod.yml").read_text(encoding="utf-8")
     assert "OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-none}" in compose
+
+
+def test_hf_prompt_keeps_the_question_within_the_model_input(monkeypatch):
+    # El tokenizador de flan-t5 trunca por la derecha a 512 tokens. Con la pregunta al
+    # final, detrás de k fragmentos de hasta 900 caracteres, el modelo no la veía nunca.
+    import agent
+
+    seen = {}
+
+    class CharTokenizer:  # un token por carácter, trunca por la derecha como T5
+        def __call__(self, text, return_tensors=None, truncation=False, max_length=None):
+            if truncation and max_length is not None:
+                text = text[:max_length]
+            seen["model_input"] = text
+            return {"input_ids": text}
+
+        def decode(self, ids, skip_special_tokens=True):
+            return "Respuesta generada."
+
+    class EchoModel:
+        def generate(self, input_ids, max_new_tokens):
+            return [input_ids]
+
+    monkeypatch.setattr(agent, "_hf_seq2seq", lambda model_id: (CharTokenizer(), EchoModel()))
+    long_items = [
+        {"text": f"Fragmento {i}: " + "contexto " * 120, "score": 0.9, "source": "doc.md", "cursor": {"page": i, "chunk_id": f"c{i}"}}
+        for i in range(1, 6)
+    ]
+    monkeypatch.setattr(agent, "doc_search", lambda query, k=5: {"items": long_items})
+    monkeypatch.setattr(agent.settings, "llm_provider", "hf")
+
+    res = agent.answer("¿Cuál es el plazo de entrega?", k=5)
+
+    assert "Respuesta generada." in res["answer"]
+    assert "¿Cuál es el plazo de entrega?" in seen["model_input"]
+    assert seen["model_input"].startswith("Pregunta: ¿Cuál es el plazo de entrega?")
+    assert "Fragmento 1:" in seen["model_input"]

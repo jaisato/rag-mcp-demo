@@ -25,9 +25,26 @@ def _hf_seq2seq(model_id: str) -> tuple[Any, Any]:
     return tokenizer, model
 
 
+#: Tokens de entrada que admite el modelo seq2seq (flan-t5); el resto se trunca por la derecha.
+HF_MAX_INPUT_TOKENS = 512
+
+
+def _hf_prompt(question: str, body: str) -> str:
+    """Prompt para el modelo HF con la pregunta delante del contexto.
+
+    El tokenizador trunca a `HF_MAX_INPUT_TOKENS` quitando tokens del final. Con la
+    pregunta al final, detrás de hasta k fragmentos de 900 caracteres (mucho más de
+    512 tokens con k=5), el modelo nunca la veía: generaba a partir del contexto
+    solo y la "respuesta" no contestaba a lo preguntado. Así lo que se recorta es la
+    cola del contexto, los fragmentos peor puntuados. Es además el orden con el que
+    se entrenó T5 ("question: ... context: ...").
+    """
+    return f"Pregunta: {question}\n\nResponde en español usando solo este contexto:\n{body}"
+
+
 def _generate_hf(model_id: str, prompt: str, max_new_tokens: int = 180) -> str:
     tokenizer, model = _hf_seq2seq(model_id)
-    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=512)
+    inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=HF_MAX_INPUT_TOKENS)
     output_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
     return str(tokenizer.decode(output_ids[0], skip_special_tokens=True)).strip()
 
@@ -78,8 +95,7 @@ def answer(question: str, k: int = 5) -> dict:
     final: str | None = None
     if settings.llm_provider.lower() == "hf":
         try:
-            prompt = f"Responde en español usando solo este contexto:\n{body}\n\nPregunta: {question}\nRespuesta:"
-            generated = _generate_hf(settings.hf_model_id, prompt, max_new_tokens=180)
+            generated = _generate_hf(settings.hf_model_id, _hf_prompt(question, body), max_new_tokens=180)
             if generated:
                 final = f"{generated}\n\nFuentes:\n{body}"
         except Exception:  # si el modelo HF no está disponible en local, cae al modo extractivo
