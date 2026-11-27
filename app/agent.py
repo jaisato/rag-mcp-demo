@@ -42,8 +42,17 @@ def _hf_prompt(question: str, body: str) -> str:
     return f"Pregunta: {question}\n\nResponde en español usando solo este contexto:\n{body}"
 
 
-def _generate_hf(model_id: str, prompt: str, max_new_tokens: int = 180) -> str:
+def _generate_hf(model_id: str, question: str, body: str, max_new_tokens: int = 180) -> str:
     tokenizer, model = _hf_seq2seq(model_id)
+    # Con la pregunta delante, una muy larga (AskRequest admite 4000 caracteres) llenaba la
+    # entrada y el truncado se llevaba el contexto entero: el modelo generaba a partir de la
+    # pregunta sola y /ask lo devolvía con las fuentes al lado. Si la pregunta ocupa más de
+    # media entrada, no se genera ("") y /ask responde en modo extractivo.
+    question_tokens = len(tokenizer(_hf_prompt(question, ""))["input_ids"])
+    if question_tokens > HF_MAX_INPUT_TOKENS // 2:
+        logger.info("Question too long for %s (%d tokens); extractive answer", model_id, question_tokens)
+        return ""
+    prompt = _hf_prompt(question, body)
     inputs = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=HF_MAX_INPUT_TOKENS)
     output_ids = model.generate(**inputs, max_new_tokens=max_new_tokens)
     return str(tokenizer.decode(output_ids[0], skip_special_tokens=True)).strip()
@@ -95,7 +104,7 @@ def answer(question: str, k: int = 5) -> dict:
     final: str | None = None
     if settings.llm_provider.lower() == "hf":
         try:
-            generated = _generate_hf(settings.hf_model_id, _hf_prompt(question, body), max_new_tokens=180)
+            generated = _generate_hf(settings.hf_model_id, question, body, max_new_tokens=180)
             if generated:
                 final = f"{generated}\n\nFuentes:\n{body}"
         except Exception:  # si el modelo HF no está disponible en local, cae al modo extractivo

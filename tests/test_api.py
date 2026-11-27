@@ -61,7 +61,7 @@ def test_agent_supports_hf_provider_when_configured(monkeypatch):
         },
     )
     monkeypatch.setattr(agent.settings, "llm_provider", "hf")
-    monkeypatch.setattr(agent, "_generate_hf", lambda model_id, prompt, max_new_tokens=180: "Síntesis generativa HF.")
+    monkeypatch.setattr(agent, "_generate_hf", lambda model_id, question, body, max_new_tokens=180: "Síntesis generativa HF.")
     res = agent.answer("¿Qué dice el manual?", k=1)
     assert "Síntesis generativa HF." in res["answer"]
     assert res["citations"][0]["source"] == "manual.pdf"
@@ -200,3 +200,44 @@ def test_hf_prompt_keeps_the_question_within_the_model_input(monkeypatch):
     assert "¿Cuál es el plazo de entrega?" in seen["model_input"]
     assert seen["model_input"].startswith("Pregunta: ¿Cuál es el plazo de entrega?")
     assert "Fragmento 1:" in seen["model_input"]
+
+
+def test_hf_a_question_that_leaves_no_room_for_context_answers_extractively(monkeypatch):
+    # Con la pregunta delante y el truncado por la derecha, una pregunta que llena la
+    # entrada del modelo se llevaba el contexto entero: el modelo "sintetizaba" a partir de
+    # la pregunta sola y la respuesta salía con las fuentes al lado sin haberlas visto.
+    import agent
+
+    model_inputs = []
+
+    class CharTokenizer:  # un token por carácter, trunca por la derecha como T5
+        def __call__(self, text, return_tensors=None, truncation=False, max_length=None):
+            if truncation and max_length is not None:
+                text = text[:max_length]
+            return {"input_ids": text}
+
+        def decode(self, ids, skip_special_tokens=True):
+            return "Respuesta generada."
+
+    class RecordingModel:
+        def generate(self, input_ids, max_new_tokens):
+            model_inputs.append(input_ids)
+            return [input_ids]
+
+    monkeypatch.setattr(agent, "_hf_seq2seq", lambda model_id: (CharTokenizer(), RecordingModel()))
+    items = [{"text": "El plazo de entrega es de seis meses.", "score": 0.9, "source": "pliego.pdf", "cursor": {"page": 3, "chunk_id": "c3"}}]
+    monkeypatch.setattr(agent, "doc_search", lambda query, k=5: {"items": items})
+    monkeypatch.setattr(agent.settings, "llm_provider", "hf")
+
+    long_question = "Te cuento los antecedentes del contrato. " * 10 + "¿Cuál es el plazo de entrega?"
+    assert len(agent._hf_prompt(long_question, "")) > agent.HF_MAX_INPUT_TOKENS // 2
+    res = agent.answer(long_question, k=5)
+
+    assert model_inputs == []
+    assert res["answer"].startswith("Respuesta basada exclusivamente en los fragmentos recuperados")
+    assert "El plazo de entrega es de seis meses." in res["answer"]
+
+    # Una pregunta normal con el mismo contexto sí genera, y el modelo ve el contexto.
+    res = agent.answer("¿Cuál es el plazo de entrega?", k=5)
+    assert "Respuesta generada." in res["answer"]
+    assert "El plazo de entrega es de seis meses." in model_inputs[-1]
