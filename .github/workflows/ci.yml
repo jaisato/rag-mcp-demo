@@ -22,7 +22,7 @@ jobs:
       # el reutilizable al no venir en los requirements. ruff va fijado porque el
       # lint es bloqueante: una versión nueva con reglas nuevas no debe romper el
       # CI por sorpresa.
-      install-command: pip install -r app/requirements.txt -r ingest/requirements.txt ruff==0.16.10
+      install-command: pip install -r app/requirements.txt -r ingest/requirements.txt ruff==0.17.6
       # Lint bloqueante con las reglas por defecto de ruff (ruff.toml solo declara
       # app/ e ingest/ como raíces de código). Las excepciones son dos `# noqa`
       # con su motivo: BLE001 en app/mcp_tools.py y S102 en tests/test_chunking.py.
