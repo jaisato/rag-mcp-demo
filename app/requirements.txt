@@ -2,7 +2,7 @@
 # cannot fall back to the multi-GB CUDA build from PyPI (a per-line --index-url is ignored).
 --extra-index-url https://download.pytorch.org/whl/cpu
 fastapi==0.165.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 pydantic==2.14.4
 pydantic-settings==2.16.3
 qdrant-client==1.15.1
@@ -16,7 +16,7 @@ opentelemetry-sdk==1.45.2
 opentelemetry-exporter-otlp==1.45.2
 opentelemetry-instrumentation-fastapi==0.66b2
 opentelemetry-instrumentation-requests==0.66b2
-langfuse==2.60.9
+langfuse==2.60.10
 python-dotenv==1.2.4
-httpx==0.28.1
+httpx==0.29.0
 mcp==1.30.0
