@@ -54,6 +54,22 @@ def test_extract_text_lee_pdf_restringido_con_aes(tmp_path, algoritmo):
     assert "Las guardias se pagan aparte" in pages[0][1]
 
 
+@pytest.mark.parametrize("algoritmo", ["RC4-128", "AES-256"])
+def test_extract_text_rechaza_pdf_con_contrasena_de_apertura_nombrando_el_fichero(tmp_path, algoritmo):
+    # Antes: pypdf.errors.FileNotDecryptedError("File has not been decrypted"), sin decir qué
+    # fichero de los de `make ingest` era el que no se podía abrir.
+    utils = pytest.importorskip("utils")
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(_pdf_con_texto("Las guardias se pagan aparte"))))
+    writer.encrypt(user_password="secreto", owner_password="propietario", algorithm=algoritmo)
+    path = tmp_path / "nominas.pdf"
+    writer.write(path)
+
+    with pytest.raises(ValueError, match=r"nominas\.pdf.*contraseña"):
+        utils.extract_text(path)
+
+
 def test_la_imagen_de_ingesta_instala_cryptography():
     """Sin cryptography pypdf lanza DependencyError con los PDF AES y `make ingest` aborta.
 

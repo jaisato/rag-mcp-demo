@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 from markdownify import markdownify as md
 from pdf2image import convert_from_path
 from pypdf import PdfReader
+from pypdf.errors import FileNotDecryptedError
 
 
 def extract_text(path: Path, ocr: bool = False) -> list[tuple[int, str]]:
@@ -12,9 +13,13 @@ def extract_text(path: Path, ocr: bool = False) -> list[tuple[int, str]]:
     if suffix == ".pdf":
         reader = PdfReader(str(path))
         pages = []
-        for idx, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
-            pages.append((idx, text))
+        try:
+            for idx, page in enumerate(reader.pages, 1):
+                text = page.extract_text() or ""
+                pages.append((idx, text))
+        except FileNotDecryptedError as exc:
+            # Contraseña de apertura (la de usuario no es la vacía): pypdf no dice qué fichero.
+            raise ValueError(f"{path}: PDF protegido con contraseña de apertura; no se puede ingerir") from exc
         if ocr and sum(len(t.strip()) for _, t in pages) < 80:
             pages = []
             for idx, img in enumerate(convert_from_path(str(path)), 1):
