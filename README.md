@@ -225,3 +225,7 @@ QDRANT_COLLECTION=boe_docs
 ## Notas de diseño
 
 El agente usa una estrategia extractiva por defecto porque es reproducible y reduce alucinaciones. Está preparado para conectar un LLM de Hugging Face, pero el modo base ya resuelve el objetivo principal: recuperación semántica, trazabilidad y citas.
+
+## Licencia
+
+[MIT](LICENSE).
