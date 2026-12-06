@@ -58,6 +58,11 @@ make ingest
 Reingestar es seguro: cada fichero se sustituye como una generación nueva que solo
 se hace visible al confirmarse, y las anteriores se retiran después.
 
+Un fichero que no se puede leer (PDF corrupto o con contraseña de apertura) se
+omite con un aviso y conserva lo que ya tuviera indexado; el resto se ingiere y
+`make ingest` termina con código 1 listando los ficheros ilegibles (sin aplicar
+`--migrate-legacy`, que solo es seguro tras una ingesta sin errores).
+
 **Tras actualizar desde una versión anterior** (ids basados en `path.name`), la
 primera ingesta debe purgar esos puntos antiguos con la raíz de entrada original
 completa; la purga es opcional porque se infiere de la entrada y sería ambigua con
