@@ -1,5 +1,7 @@
 import argparse
+import logging
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,6 +19,12 @@ from reconcile import (
 from utils import chunk_text, extract_text
 
 load_dotenv("/work/.env")
+logger = logging.getLogger("ingest")
+
+
+class UnreadableDocument(Exception):
+    """No se pudo extraer el texto del fichero (PDF corrupto, con contraseña de apertura...)."""
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -55,12 +63,19 @@ def main():
     paths = sorted(x for x in root.glob("**/*") if x.is_file() and x.suffix.lower() in {".pdf", ".txt", ".md", ".html", ".htm"})
     sources = [x.relative_to(root).as_posix() for x in paths]
     skipped = 0
+    failed: list[str] = []
     for path, source in zip(paths, sources):
         # Relative path, not path.name: two files with the same name in
         # different subfolders produced identical point ids and silently
         # overwrote each other in Qdrant.
         def items(path=path, source=source):
-            for page, text in extract_text(path, ocr=args.ocr):
+            # extract_text devuelve todas las páginas de una vez: un fallo de lectura salta en el
+            # primer next() de replace_source, antes de escribir nada en Qdrant.
+            try:
+                pages = extract_text(path, ocr=args.ocr)
+            except Exception as exc:
+                raise UnreadableDocument(str(exc)) from exc
+            for page, text in pages:
                 for n, chunk in enumerate(chunk_text(text, args.chunk, args.overlap)):
                     emb = model.encode(chunk, normalize_embeddings=True).tolist()
                     cid = f"{source}:{page}:{n}"
@@ -69,15 +84,28 @@ def main():
         # Upsert primero y borrado de obsoletos después: un fallo a mitad no
         # deja el documento sin puntos buscables. Un fichero sin ningún fragmento
         # (p. ej. PDF escaneado sin --ocr) se omite con aviso salvo --allow-empty.
-        published = replace_source(qdrant, args.collection, source, items(), allow_empty=args.allow_empty)
+        # Un fichero ilegible (PDF corrupto o con contraseña de apertura) abortaba la
+        # ingesta entera: los ficheros de detrás no se ingerían. Se omite con un aviso,
+        # conserva lo que ya tuviera indexado y la ingesta termina con código 1.
+        try:
+            published = replace_source(qdrant, args.collection, source, items(), allow_empty=args.allow_empty)
+        except UnreadableDocument as exc:
+            logger.warning("Se omite %s: no se pudo leer (%s)", source, exc)
+            failed.append(source)
+            continue
         if published == 0 and not args.allow_empty:
             skipped += 1
+    summary = f"Ingestados {len(paths) - skipped - len(failed)} ficheros en colección {args.collection}"
+    if skipped:
+        summary += f" ({skipped} sin fragmentos, omitidos; ver avisos)"
+    if failed:
+        # Sin finalize_ingest: la purga de restos antiguos solo es segura tras ingerir
+        # todo sin errores (borraría la versión antigua de un fichero que no se pudo leer).
+        print(f"{summary}; {len(failed)} ilegibles: {', '.join(failed)}", file=sys.stderr)
+        sys.exit(1)
     # Solo tras ingerir todo sin errores y solo si se pide: la purga de puntos del
     # esquema antiguo (source/id = path.name) es ambigua (ver finalize_ingest).
     finalize_ingest(qdrant, args.collection, sources, migrate_legacy=migrate_legacy_enabled(args.migrate_legacy))
-    summary = f"Ingestados {len(paths) - skipped} ficheros en colección {args.collection}"
-    if skipped:
-        summary += f" ({skipped} sin fragmentos, omitidos; ver avisos)"
     print(summary)
 
 if __name__ == "__main__":
