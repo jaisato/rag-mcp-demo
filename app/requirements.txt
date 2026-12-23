@@ -7,7 +7,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 qdrant-client==1.15.1
 sentence-transformers==5.7.0
-transformers==5.10.4
+transformers==5.25.0
 torch==2.13.0+cpu
 numpy==2.2.6
 prometheus-client==0.26.0
